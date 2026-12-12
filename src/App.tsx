@@ -1,22 +1,15 @@
-tsx
 import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { createClient } from '@supabase/supabase-js';
 import {
-  Building2, CreditCard, Wallet, Plus, Trash2, CheckCircle2, Clock,
+  Building2, CreditCard, Wallet, Plus, Trash2, CheckCircle2,
   AlertTriangle, Search, Filter, LogOut, Users, Shield, ChevronDown,
   RefreshCw, ArrowUpRight, DollarSign, Calendar, Layers, X, Check
 } from 'lucide-react';
 
-// ==========================================
-// SUPABASE CLIENT INITIALIZATION
-// ==========================================
 const supabaseUrl = import.meta.env.VITE_SUPABASE_URL || '';
 const supabaseAnonKey = import.meta.env.VITE_SUPABASE_ANON_KEY || '';
 const supabase = createClient(supabaseUrl, supabaseAnonKey);
 
-// ==========================================
-// TYPES & INTERFACES
-// ==========================================
 type Role = 'Admin' | 'Finance' | 'Viewer';
 
 interface Company {
@@ -81,9 +74,6 @@ interface FacilityDrawdown {
   notes: string;
 }
 
-// ==========================================
-// HELPER FUNCTIONS
-// ==========================================
 const formatCurrency = (amount: number, currency = 'SAR') => {
   return (
     new Intl.NumberFormat('en-US', {
@@ -117,9 +107,6 @@ const getNextRecurringDate = (currentDue: string, interval: string | null) => {
   return date.toISOString().split('T')[0];
 };
 
-// ==========================================
-// SEARCHABLE PAYEE SELECT COMPONENT
-// ==========================================
 function SearchablePayeeSelect({
   payees,
   selectedId,
@@ -247,7 +234,7 @@ function SearchablePayeeSelect({
                 className="w-full flex items-center justify-center gap-1.5 px-3 py-1.5 bg-indigo-600 text-white text-xs font-medium rounded-md hover:bg-indigo-700 disabled:opacity-50"
               >
                 <Plus className="w-3.5 h-3.5" />
-                {adding ? 'Adding...' : `Add "${query.trim()}"`}
+                <span>{adding ? 'Adding...' : `Add "${query.trim()}"`}</span>
               </button>
             </div>
           )}
@@ -257,11 +244,7 @@ function SearchablePayeeSelect({
   );
 }
 
-// ==========================================
-// MAIN APPLICATION COMPONENT
-// ==========================================
 export default function App() {
-  // Auth & User State
   const [session, setSession] = useState<any>(null);
   const [profile, setProfile] = useState<Profile | null>(null);
   const [companies, setCompanies] = useState<Company[]>([]);
@@ -269,20 +252,17 @@ export default function App() {
   const [allProfiles, setAllProfiles] = useState<Profile[]>([]);
   const [authLoading, setAuthLoading] = useState(true);
 
-  // Auth Form State
   const [isSignUp, setIsSignUp] = useState(false);
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [fullName, setFullName] = useState('');
   const [authError, setAuthError] = useState('');
 
-  // Navigation & UI Modals
   const [activeTab, setActiveTab] = useState<'payables' | 'facilities'>('payables');
   const [showAdminModal, setShowAdminModal] = useState(false);
   const [showCategoryModal, setShowCategoryModal] = useState(false);
   const [toast, setToast] = useState<{ msg: string; type: 'success' | 'error' } | null>(null);
 
-  // Domain Data State
   const [payees, setPayees] = useState<Payee[]>([]);
   const [categories, setCategories] = useState<PaymentCategory[]>([]);
   const [payables, setPayables] = useState<Payable[]>([]);
@@ -290,46 +270,39 @@ export default function App() {
   const [drawdowns, setDrawdowns] = useState<FacilityDrawdown[]>([]);
   const [dataLoading, setDataLoading] = useState(false);
 
-  // Accounts Payable Filters & Forms
   const [hidePaid, setHidePaid] = useState(true);
   const [searchPayable, setSearchPayable] = useState('');
   const [newPayeeId, setNewPayeeId] = useState('');
   const [newCategoryId, setNewCategoryId] = useState('');
   const [newDueDate, setNewDueDate] = useState('');
   const [newAmount, setNewAmount] = useState('');
-Use code with caution.
-const [newCurrency, setNewCurrency] = useState('SAR');
-const [newDescription, setNewDescription] = useState('');
-const [newIsRecurring, setNewIsRecurring] = useState(false);
-const [newInterval, setNewInterval] = useState<'Monthly' | 'Quarterly' | 'Yearly'>('Monthly');
-const [newCategoryName, setNewCategoryName] = useState('');
-// Partial Payment Modal State
-const [payingItem, setPayingItem] = useState<Payable | null>(null);
-const [paymentInput, setPaymentInput] = useState('');
-// Credit Facilities Forms
-const [selectedFacilityId, setSelectedFacilityId] = useState('ALL');
-const [showFacilityForm, setShowFacilityForm] = useState(false);
-const [lenderName, setLenderName] = useState('');
-const [totalLimit, setTotalLimit] = useState('');
+  const [newCurrency, setNewCurrency] = useState('SAR');
+  const [newDescription, setNewDescription] = useState('');
+  const [newIsRecurring, setNewIsRecurring] = useState(false);
+  const [newInterval, setNewInterval] = useState<'Monthly' | 'Quarterly' | 'Yearly'>('Monthly');
+  const [newCategoryName, setNewCategoryName] = useState('');
+
+  const [payingItem, setPayingItem] = useState<Payable | null>(null);
+  const [paymentInput, setPaymentInput] = useState('');
+
+  const [selectedFacilityId, setSelectedFacilityId] = useState('ALL');
+  const [showFacilityForm, setShowFacilityForm] = useState(false);
+  const [lenderName, setLenderName] = useState('');
+  const [totalLimit, setTotalLimit] = useState('');
 const [adminFeeRate, setAdminFeeRate] = useState('');
 const [facilityCurrency, setFacilityCurrency] = useState('SAR');
-// Drawdown Form
 const [drawFacilityId, setDrawFacilityId] = useState('');
 const [grantDate, setGrantDate] = useState('');
 const [principalAmount, setPrincipalAmount] = useState('');
 const [repaymentDate, setRepaymentDate] = useState('');
 const [repaymentAmount, setRepaymentAmount] = useState('');
 const [drawNotes, setDrawNotes] = useState('');
-// Admin Company Form
 const [newCompName, setNewCompName] = useState('');
 const [newCompCode, setNewCompCode] = useState('');
 const notify = (msg: string, type: 'success' | 'error' = 'success') => {
 setToast({ msg, type });
 setTimeout(() => setToast(null), 3500);
 };
-// ==========================================
-// AUTH & INITIAL PROFILE LOAD
-// ==========================================
 useEffect(() => {
 supabase.auth.getSession().then(({ data: { session } }) => {
 setSession(session);
@@ -370,9 +343,6 @@ setAllProfiles(users || []);
 }
 setAuthLoading(false);
 };
-// ==========================================
-// FETCH COMPANY DATA
-// ==========================================
 useEffect(() => {
 if (selectedCompanyId && profile) {
 fetchCompanyData();
@@ -402,9 +372,6 @@ setDataLoading(false);
 };
 const canEdit = profile?.role === 'Admin' || profile?.role === 'Finance';
 const isAdmin = profile?.role === 'Admin';
-// ==========================================
-// AUTH ACTIONS
-// ==========================================
 const handleAuth = async (e: React.FormEvent) => {
 e.preventDefault();
 setAuthError('');
@@ -424,9 +391,6 @@ if (error) setAuthError(error.message);
 const handleLogout = async () => {
 await supabase.auth.signOut();
 };
-// ==========================================
-// PAYEES & CATEGORIES ACTIONS
-// ==========================================
 const handleAddPayee = async (name: string): Promise<string | null> => {
 if (!canEdit || !selectedCompanyId) return null;
 const { data, error } = await supabase
@@ -480,9 +444,6 @@ setCategories((prev) => prev.filter((c) => c.id !== id));
 if (newCategoryId === id) setNewCategoryId('');
 notify('Category deleted');
 };
-// ==========================================
-// ACCOUNTS PAYABLE ACTIONS
-// ==========================================
 const handleAddPayable = async (e: React.FormEvent) => {
 e.preventDefault();
 if (!canEdit || !newPayeeId || !newDueDate || !newAmount) {
@@ -549,7 +510,6 @@ notify(error.message, 'error');
 return;
 }
 setPayables((prev) => prev.map((p) => (p.id === payingItem.id ? data : p)));
-// Auto-generate next recurring payable when fully paid
 if (newStatus === 'Paid' && payingItem.is_recurring && payingItem.recurring_interval) {
 const nextDate = getNextRecurringDate(payingItem.due_date, payingItem.recurring_interval);
 const { data: nextItem } = await supabase
@@ -587,272 +547,296 @@ setPayables((prev) => prev.filter((p) => p.id !== id));
 notify('Payable deleted');
 }
 };
-// ==========================================
-// CREDIT FACILITIES & DRAWDOWNS ACTIONS
-// ==========================================
-const handleAddFacility = async (e: React.FormEvent) => {
-e.preventDefault();
-if (!canEdit || !lenderName.trim() || !totalLimit) return;
-const { data, error } = await supabase
-.from('credit_facilities')
-.insert({
-company_id: selectedCompanyId,
-lender_name: lenderName.trim(),
-total_limit: parseFloat(totalLimit),
-admin_fee_rate: parseFloat(adminFeeRate || '0'),
-currency: facilityCurrency,
-})
-.select()
-.single();
-if (error) {
-notify(error.message, 'error');
-return;
-}
-setFacilities((prev) => [...prev, data]);
-setLenderName('');
-setTotalLimit('');
-setAdminFeeRate('');
-setShowFacilityForm(false);
-notify('Credit facility added');
-};
-const handleDeleteFacility = async (id: string) => {
-if (!canEdit) return;
-const { error } = await supabase.from('credit_facilities').delete().eq('id', id);
-if (!error) {
-setFacilities((prev) => prev.filter((f) => f.id !== id));
-setDrawdowns((prev) => prev.filter((d) => d.facility_id !== id));
-if (selectedFacilityId === id) setSelectedFacilityId('ALL');
-notify('Credit facility removed');
-}
-};
-const handleAddDrawdown = async (e: React.FormEvent) => {
-e.preventDefault();
-if (!canEdit || !drawFacilityId || !grantDate || !principalAmount || !repaymentDate || !repaymentAmount) {
-notify('Please complete all drawdown fields.', 'error');
-return;
-}
-const { data, error } = await supabase
-.from('facility_drawdowns')
-.insert({
-company_id: selectedCompanyId,
-facility_id: drawFacilityId,
-grant_date: grantDate,
-principal_amount: parseFloat(principalAmount),
-repayment_date: repaymentDate,
-repayment_amount: parseFloat(repaymentAmount),
-is_repaid: false,
-notes: drawNotes.trim(),
-created_by: session?.user?.id,
-})
-.select()
-.single();
-if (error) {
-notify(error.message, 'error');
-return;
-}
-setDrawdowns((prev) => [...prev, data]);
-setPrincipalAmount('');
-setRepaymentAmount('');
-setDrawNotes('');
-notify('Facility drawdown recorded');
-};
-const handleToggleRepaid = async (draw: FacilityDrawdown) => {
-if (!canEdit) return;
-const nextStatus = !draw.is_repaid;
-const { data, error } = await supabase
-.from('facility_drawdowns')
-.update({ is_repaid: nextStatus })
-.eq('id', draw.id)
-.select()
-.single();
-if (!error && data) {
-setDrawdowns((prev) => prev.map((d) => (d.id === draw.id ? data : d)));
-notify(
-nextStatus
-? 'Drawdown marked as repaid — Limit restored!'
-: 'Drawdown reopened — Limit utilized'
-);
-}
-};
-const handleDeleteDrawdown = async (id: string) => {
-if (!canEdit) return;
-const { error } = await supabase.from('facility_drawdowns').delete().eq('id', id);
-if (!error) {
-setDrawdowns((prev) => prev.filter((d) => d.id !== id));
-notify('Drawdown record deleted');
-}
-};
-// ==========================================
-// ADMIN MANAGEMENT ACTIONS
-// ==========================================
-const handleCreateCompany = async (e: React.FormEvent) => {
-e.preventDefault();
-if (!isAdmin || !newCompName.trim()) return;
-const { data, error } = await supabase
-.from('companies')
-.insert({ name: newCompName.trim(), code: newCompCode.trim().toUpperCase() || null })
-.select()
-.single();
-if (error) {
-notify(error.message, 'error');
-return;
-}
-setCompanies((prev) => [...prev, data]);
-setNewCompName('');
-setNewCompCode('');
-notify('New company added');
-};
-const handleUpdateUserProfile = async (userId: string, role: Role, company_id: string | null) => {
-if (!isAdmin) return;
-const { error } = await supabase
-.from('profiles')
-.update({ role, company_id })
-.eq('id', userId);
-if (!error) {
-setAllProfiles((prev) =>
-prev.map((u) => (u.id === userId ? { ...u, role, company_id } : u))
-);
-if (userId === profile?.id) {
-setProfile((prev) => (prev ? { ...prev, role, company_id } : null));
-}
-notify('User permissions updated');
-}
-};
-// ==========================================
-// COMPUTED METRICS & SORTING
-// ==========================================
-const usedPayeeIds = useMemo(() => new Set(payables.map((p) => p.payee_id)), [payables]);
-const sortedFilteredPayables = useMemo(() => {
-return payables
-.filter((p) => (hidePaid ? p.status !== 'Paid' : true))
-.filter((p) => {
-if (!searchPayable.trim()) return true;
-const payeeName = payees.find((x) => x.id === p.payee_id)?.name || '';
-const catName = categories.find((x) => x.id === p.category_id)?.name || '';
-const q = searchPayable.toLowerCase();
-return (
-payeeName.toLowerCase().includes(q) ||
-catName.toLowerCase().includes(q) ||
-(p.description || '').toLowerCase().includes(q)
-);
-})
-.sort((a, b) => new Date(a.due_date).getTime() - new Date(b.due_date).getTime());
-}, [payables, hidePaid, searchPayable, payees, categories]);
-const facilitySummaries = useMemo(() => {
-return facilities.map((fac) => {
-const facDraws = drawdowns.filter((d) => d.facility_id === fac.id);
-const activeUtilized = facDraws
-.filter((d) => !d.is_repaid)
-.reduce((sum, d) => sum + Number(d.principal_amount), 0);
-const availableBalance = Number(fac.total_limit) - activeUtilized;
-const totalProfitMargin = facDraws.reduce(
-(sum, d) => sum + (Number(d.repayment_amount) - Number(d.principal_amount)),
-0
-);
-return {
-...fac,
-activeUtilized,
-availableBalance,
-totalProfitMargin,
-};
-});
-}, [facilities, drawdowns]);
-const filteredDrawdowns = useMemo(() => {
-return drawdowns.filter((d) =>
-selectedFacilityId === 'ALL' ? true : d.facility_id === selectedFacilityId
-);
-}, [drawdowns, selectedFacilityId]);
-// 30-Day Liquidity Coverage KPIs
-const totalAvailableCredit = useMemo(
-() => facilitySummaries.reduce((sum, f) => sum + Math.max(0, f.availableBalance), 0),
-[facilitySummaries]
-);
-const next30DaysPayables = useMemo(() => {
-return payables
-.filter((p) => p.status !== 'Paid' && getDaysRemaining(p.due_date) <= 30)
-.reduce((sum, p) => sum + (Number(p.total_amount) - Number(p.paid_amount)), 0);
-}, [payables]);
-const liquidityGap = totalAvailableCredit - next30DaysPayables;
-// ==========================================
-// RENDER: LOADING & AUTH SCREEN
-// ==========================================
-if (authLoading) {
-return (
+  const handleAddFacility = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!canEdit || !lenderName.trim() || !totalLimit) return;
 
+    const { data, error } = await supabase
+      .from('credit_facilities')
+      .insert({
+        company_id: selectedCompanyId,
+        lender_name: lenderName.trim(),
+        total_limit: parseFloat(totalLimit),
+        admin_fee_rate: parseFloat(adminFeeRate || '0'),
+        currency: facilityCurrency,
+      })
+      .select()
+      .single();
 
+    if (error) {
+      notify(error.message, 'error');
+      return;
+    }
 
-Loading Salaba Treasury...
+    setFacilities((prev) => [...prev, data]);
+    setLenderName('');
+    setTotalLimit('');
+    setAdminFeeRate('');
+    setShowFacilityForm(false);
+    notify('Credit facility added');
+  };
 
+  const handleDeleteFacility = async (id: string) => {
+    if (!canEdit) return;
+    const { error } = await supabase.from('credit_facilities').delete().eq('id', id);
+    if (!error) {
+      setFacilities((prev) => prev.filter((f) => f.id !== id));
+      setDrawdowns((prev) => prev.filter((d) => d.facility_id !== id));
+      if (selectedFacilityId === id) setSelectedFacilityId('ALL');
+      notify('Credit facility removed');
+    }
+  };
 
-);
-}
-if (!session) {
-return (
+  const handleAddDrawdown = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!canEdit || !drawFacilityId || !grantDate || !principalAmount || !repaymentDate || !repaymentAmount) {
+      notify('Please complete all drawdown fields.', 'error');
+      return;
+    }
 
+    const { data, error } = await supabase
+      .from('facility_drawdowns')
+      .insert({
+        company_id: selectedCompanyId,
+        facility_id: drawFacilityId,
+        grant_date: grantDate,
+        principal_amount: parseFloat(principalAmount),
+        repayment_date: repaymentDate,
+        repayment_amount: parseFloat(repaymentAmount),
+        is_repaid: false,
+        notes: drawNotes.trim(),
+        created_by: session?.user?.id,
+      })
+      .select()
+      .single();
 
+    if (error) {
+      notify(error.message, 'error');
+      return;
+    }
 
+    setDrawdowns((prev) => [...prev, data]);
+    setPrincipalAmount('');
+    setRepaymentAmount('');
+    setDrawNotes('');
+    notify('Facility drawdown recorded');
+  };
 
+  const handleToggleRepaid = async (draw: FacilityDrawdown) => {
+    if (!canEdit) return;
+    const nextStatus = !draw.is_repaid;
+    const { data, error } = await supabase
+      .from('facility_drawdowns')
+      .update({ is_repaid: nextStatus })
+      .eq('id', draw.id)
+      .select()
+      .single();
 
+    if (!error && data) {
+      setDrawdowns((prev) => prev.map((d) => (d.id === draw.id ? data : d)));
+      notify(
+        nextStatus
+          ? 'Drawdown marked as repaid — Limit restored!'
+          : 'Drawdown reopened — Limit utilized'
+      );
+    }
+  };
 
-Salaba Treasury
-Accounts Payable & Credit Facilities Tracker
-{authError && (
+  const handleDeleteDrawdown = async (id: string) => {
+    if (!canEdit) return;
+    const { error } = await supabase.from('facility_drawdowns').delete().eq('id', id);
+    if (!error) {
+      setDrawdowns((prev) => prev.filter((d) => d.id !== id));
+      notify('Drawdown record deleted');
+    }
+  };
 
-{authError}
+  const handleCreateCompany = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!isAdmin || !newCompName.trim()) return;
+    const { data, error } = await supabase
+      .from('companies')
+      .insert({ name: newCompName.trim(), code: newCompCode.trim().toUpperCase() || null })
+      .select()
+      .single();
 
-)}
-{isSignUp && (
-Full Name
-<input
-type="text"
-required
-value={fullName}
-onChange={(e) => setFullName(e.target.value)}
-placeholder="Ahmed Khalifa"
-className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm focus:ring-2 focus:ring-indigo-500 focus:outline-none"
-/>
+    if (error) {
+      notify(error.message, 'error');
+      return;
+    }
+    setCompanies((prev) => [...prev, data]);
+    setNewCompName('');
+    setNewCompCode('');
+    notify('New company added');
+  };
 
-)}
-Email Address
-<input
-type="email"
-required
-value={email}
-onChange={(e) => setEmail(e.target.value)}
-placeholder="name@company.com"
-className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm focus:ring-2 focus:ring-indigo-500 focus:outline-none"
-/>
+  const handleUpdateUserProfile = async (userId: string, role: Role, company_id: string | null) => {
+    if (!isAdmin) return;
+    const { error } = await supabase
+      .from('profiles')
+      .update({ role, company_id })
+      .eq('id', userId);
 
-Password
-<input
-type="password"
-required
-value={password}
-onChange={(e) => setPassword(e.target.value)}
-placeholder="••••••••"
-className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm focus:ring-2 focus:ring-indigo-500 focus:outline-none"
-/>
+    if (!error) {
+      setAllProfiles((prev) =>
+        prev.map((u) => (u.id === userId ? { ...u, role, company_id } : u))
+      );
+      if (userId === profile?.id) {
+        setProfile((prev) => (prev ? { ...prev, role, company_id } : null));
+      }
+      notify('User permissions updated');
+    }
+  };
 
+  const usedPayeeIds = useMemo(() => new Set(payables.map((p) => p.payee_id)), [payables]);
 
-{isSignUp ? 'Create Account' : 'Sign In'}
+  const sortedFilteredPayables = useMemo(() => {
+    return payables
+      .filter((p) => (hidePaid ? p.status !== 'Paid' : true))
+      .filter((p) => {
+        if (!searchPayable.trim()) return true;
+        const payeeName = payees.find((x) => x.id === p.payee_id)?.name || '';
+        const catName = categories.find((x) => x.id === p.category_id)?.name || '';
+        const q = searchPayable.toLowerCase();
+        return (
+          payeeName.toLowerCase().includes(q) ||
+          catName.toLowerCase().includes(q) ||
+          (p.description || '').toLowerCase().includes(q)
+        );
+      })
+      .sort((a, b) => new Date(a.due_date).getTime() - new Date(b.due_date).getTime());
+  }, [payables, hidePaid, searchPayable, payees, categories]);
 
-<button
-type="button"
-onClick={() => {
-setIsSignUp(!isSignUp);
-setAuthError('');
-}}
-className="text-xs text-indigo-600 hover:underline font-medium"
->
-{isSignUp ? 'Already have an account? Sign In' : "Don't have an account? Sign Up"}
+  const facilitySummaries = useMemo(() => {
+    return facilities.map((fac) => {
+      const facDraws = drawdowns.filter((d) => d.facility_id === fac.id);
+      const activeUtilized = facDraws
+        .filter((d) => !d.is_repaid)
+        .reduce((sum, d) => sum + Number(d.principal_amount), 0);
+      const availableBalance = Number(fac.total_limit) - activeUtilized;
+      const totalProfitMargin = facDraws.reduce(
+        (sum, d) => sum + (Number(d.repayment_amount) - Number(d.principal_amount)),
+        0
+      );
+      return {
+        ...fac,
+        activeUtilized,
+        availableBalance,
+        totalProfitMargin,
+      };
+    });
+  }, [facilities, drawdowns]);
 
+  const filteredDrawdowns = useMemo(() => {
+    return drawdowns.filter((d) =>
+      selectedFacilityId === 'ALL' ? true : d.facility_id === selectedFacilityId
+    );
+  }, [drawdowns, selectedFacilityId]);
 
+  const totalAvailableCredit = useMemo(
+    () => facilitySummaries.reduce((sum, f) => sum + Math.max(0, f.availableBalance), 0),
+    [facilitySummaries]
+  );
+
+  const next30DaysPayables = useMemo(() => {
+    return payables
+      .filter((p) => p.status !== 'Paid' && getDaysRemaining(p.due_date) <= 30)
+      .reduce((sum, p) => sum + (Number(p.total_amount) - Number(p.paid_amount)), 0);
+  }, [payables]);
+
+  const liquidityGap = totalAvailableCredit - next30DaysPayables;
+
+  if (authLoading) {
+    return (
+      <div className="min-h-screen flex items-center justify-center bg-slate-50">
+        <div className="flex items-center gap-3 text-indigo-600 font-semibold">
+          <RefreshCw className="w-5 h-5 animate-spin" />
+          <span>Loading Salaba Treasury...</span>
+        </div>
+      </div>
+    );
+  }
+
+  if (!session) {
+    return (
+      <div className="min-h-screen flex flex-col justify-between bg-slate-100 p-4">
+        <div />
+        <div className="max-w-md w-full mx-auto bg-white rounded-2xl shadow-lg border border-slate-200 p-8">
+          <div className="flex items-center justify-center w-12 h-12 rounded-xl bg-indigo-600 text-white mx-auto mb-4">
+            <Wallet className="w-6 h-6" />
+          </div>
+          <h1 className="text-2xl font-bold text-center text-slate-900">Salaba Treasury</h1>
+          <p className="text-sm text-center text-slate-500 mt-1 mb-6">
+            Accounts Payable &amp; Credit Facilities Tracker
+          </p>
+
+          {authError && (
+            <div className="mb-4 p-3 rounded-lg bg-rose-50 border border-rose-200 text-rose-700 text-xs">
+              {authError}
+            </div>
+          )}
+
+          <form onSubmit={handleAuth} className="space-y-4">
+            {isSignUp && (
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">Full Name</label>
+                <input
+                  type="text"
+                  required
+                  value={fullName}
+                  onChange={(e) => setFullName(e.target.value)}
+                  placeholder="Ahmed Khalifa"
+                  className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm focus:ring-2 focus:ring-indigo-500 focus:outline-none"
+                />
+              </div>
+            )}
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 mb-1">Email Address</label>
+              <input
+                type="email"
+                required
+                value={email}
+                onChange={(e) => setEmail(e.target.value)}
+                placeholder="name@company.com"
+                className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm focus:ring-2 focus:ring-indigo-500 focus:outline-none"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 mb-1">Password</label>
+              <input
+                type="password"
+                required
+                value={password}
+                onChange={(e) => setPassword(e.target.value)}
+                placeholder="••••••••"
+                className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm focus:ring-2 focus:ring-indigo-500 focus:outline-none"
+              />
+            </div>
+            <button
+              type="submit"
+              className="w-full py-2.5 bg-indigo-600 hover:bg-indigo-700 text-white font-semibold rounded-lg text-sm transition"
+            >
+              {isSignUp ? 'Create Account' : 'Sign In'}
+            </button>
+          </form>
+
+          <div className="mt-5 text-center">
+            <button
+              type="button"
+              onClick={() => {
+                setIsSignUp(!isSignUp);
+                setAuthError('');
+              }}
+              className="text-xs text-indigo-600 hover:underline font-medium"
+            >
+              {isSignUp ? 'Already have an account? Sign In' : "Don't have an account? Sign Up"}
+            </button>
+          </div>
 Developed by Ahmed Khalifa
 
 
 );
 }
-// Unassigned non-admin state
 if (!isAdmin && !profile?.company_id) {
 return (
 
@@ -866,12 +850,8 @@ Sign Out
 
 );
 }
-// ==========================================
-// RENDER: MAIN TREASURY DASHBOARD
-// ==========================================
 return (
 
-{/* Toast Notification */}
 {toast && (
 <div
 className={fixed bottom-5 right-5 z-50 px-4 py-3 rounded-xl shadow-lg text-sm font-medium text-white flex items-center gap-2 ${ toast.type === 'error' ? 'bg-rose-600' : 'bg-emerald-600' }}
@@ -880,7 +860,6 @@ className={fixed bottom-5 right-5 z-50 px-4 py-3 rounded-xl shadow-lg text-sm fo
 {toast.msg}
 
 )}
-{/* Top Navigation Header */}
 Salaba Treasury & Payments
 
 
@@ -889,9 +868,6 @@ Salaba Treasury & Payments
 
 •
 {profile?.full_name || profile?.email}
-
-
-{/* Company Selector (Admins can switch across all companies) */}
 
 
 {isAdmin ? (
@@ -920,11 +896,6 @@ className="flex items-center gap-1.5 px-3 py-1.5 bg-slate-800 hover:bg-slate-700
 Admin Panel
 
 )}
-{/* Liquidity & 30-Day Coverage KPI Bar */}
-
-
-
-
 TOTAL AVAILABLE CREDIT FACILITIES
 
 
@@ -968,8 +939,6 @@ className={mt-2 text-xl font-bold ${ liquidityGap >= 0 ? 'text-emerald-700' : 't
 : 'Shortfall: 30-day payables exceed available credit limits'}
 
 
-{/* Module Navigation Tabs */}
-
 <button
 onClick={() => setActiveTab('payables')}
 className={flex items-center gap-2 px-4 py-3 text-sm font-semibold border-b-2 transition ${ activeTab === 'payables' ? 'border-indigo-600 text-indigo-600' : 'border-transparent text-slate-500 hover:text-slate-800' }}
@@ -990,16 +959,10 @@ Credit Facilities & Drawdowns
 
 
 
-{/* Main Content Body /}
-
 {dataLoading ? (
 Loading financial records...
 ) : activeTab === 'payables' ? (
-/ ==========================================
-SECTION 1: ACCOUNTS PAYABLE
-========================================== /
 
-{/ Add New Payable Card */}
 {canEdit && (
 
 
@@ -1084,11 +1047,6 @@ Add Payable
 
 
 )}
-{/* Payables Filter & Table */}
-
-
-
-
 <input
 type="text"
 value={searchPayable}
@@ -1104,7 +1062,6 @@ const days = getDaysRemaining(item.due_date);
 const payeeName = payees.find((p) => p.id === item.payee_id)?.name || 'Unknown';
 const categoryName = categories.find((c) => c.id === item.category_id)?.name || '-';
 const remaining = Number(item.total_amount) - Number(item.paid_amount);
-// Alert badge styling
 let alertClass = 'bg-emerald-50 text-emerald-700 border-emerald-200';
 let alertText = ${days} days left;
 if (item.status === 'Paid') {
@@ -1133,11 +1090,7 @@ No payables matching your filter.
 	{formatCurrency(remaining, item.currency)}		
 
 ) : (
-/* ==========================================
-SECTION 2: CREDIT FACILITIES & DRAWDOWNS
-========================================== /
 
-{/ Credit Facilities Summary Table */}
 
 
 
@@ -1233,7 +1186,6 @@ No credit facilities configured yet.
 	{formatCurrency(Number(fac.total_limit), fac.currency)}	{formatCurrency(fac.activeUtilized, fac.currency)}	{formatCurrency(fac.availableBalance, fac.currency)}	{Number(fac.admin_fee_rate).toFixed(2)}%	{formatCurrency(fac.totalProfitMargin, fac.currency)}	e.stopPropagation()}
 >
 
-{/* Record New Drawdown Form */}
 {canEdit && facilities.length > 0 && (
 
 
@@ -1299,10 +1251,6 @@ Add Drawdown
 
 
 )}
-{/* Drawdowns Table */}
-
-
-
 Facility Drawdowns Schedule{' '}
 {selectedFacilityId !== 'ALL' && (
 
@@ -1338,12 +1286,7 @@ No drawdowns recorded for this selection.
 	{draw.grant_date}	{formatCurrency(Number(draw.principal_amount), currency)}	{draw.repayment_date}	{formatCurrency(Number(draw.repayment_amount), currency)}	{formatCurrency(profitMargin, currency)}			
 
 )}
-{/* Footer Signature */}
-
 Salaba Treasury & Payments Tracker • Developed by Ahmed Khalifa
-{/* ==========================================
-MODAL: RECORD PARTIAL / FULL PAYMENT
-========================================== */}
 {payingItem && (
 
 
@@ -1399,9 +1342,6 @@ Confirm Payment
 
 
 )}
-{/* ==========================================
-MODAL: MANAGE PAYMENT CATEGORIES
-========================================== */}
 {showCategoryModal && (
 
 
@@ -1436,9 +1376,6 @@ className="text-rose-500 hover:text-rose-700 p-1 rounded hover:bg-rose-50"
 
 
 )}
-{/* ==========================================
-MODAL: ADMIN PANEL (COMPANIES & USERS)
-========================================== */}
 {showAdminModal && isAdmin && (
 
 
@@ -1449,8 +1386,6 @@ System Administration (Companies & Roles)
 
 <button onClick={() => setShowAdminModal(false)} className="text-slate-400 hover:text-slate-600">
 
-
-{/* Add New Company */}
 
 Add New Company
 
@@ -1471,9 +1406,6 @@ className="w-full sm:w-36 px-3 py-2 bg-white border border-slate-300 rounded-lg 
 />
 
 Create
-
-
-{/* Manage User Roles & Assignments */}
 
 
 User Permissions & Company Access
