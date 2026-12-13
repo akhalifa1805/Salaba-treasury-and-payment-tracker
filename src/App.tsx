@@ -17,13 +17,17 @@ import {
   AlertTriangle,
   Banknote,
   Building2,
+  Calculator,
   CalendarClock,
   Check,
   CheckCircle2,
+  Eye,
+  EyeOff,
   ChevronDown,
   CircleDollarSign,
   Filter,
   Landmark,
+  Lightbulb,
   Loader2,
   LogOut,
   Plus,
@@ -32,6 +36,7 @@ import {
   Search,
   Settings2,
   Shield,
+  Sparkles,
   Tags,
   Trash2,
   TrendingDown,
@@ -101,6 +106,8 @@ interface Payable {
   is_recurring: boolean;
   recurring_interval: RecurringInterval | null;
   created_by: string | null;
+  drawdown_id: string | null;
+  is_bank_repayment: boolean;
 }
 
 interface Facility {
@@ -121,6 +128,9 @@ interface Drawdown {
   repayment_date: string;
   repayment_amount: number;
   is_repaid: boolean;
+  repaid_amount: number;
+  profit_rate: number | null;
+  duration_days: number | null;
   notes: string;
   created_by: string | null;
 }
@@ -235,6 +245,8 @@ const mapPayable = (r: Row): Payable => ({
   is_recurring: Boolean(r.is_recurring),
   recurring_interval: asInterval(r.recurring_interval),
   created_by: strOrNull(r.created_by),
+  drawdown_id: strOrNull(r.drawdown_id),
+  is_bank_repayment: Boolean(r.is_bank_repayment) || r.drawdown_id != null,
 });
 const mapFacility = (r: Row): Facility => ({
   id: str(r.id),
@@ -253,9 +265,84 @@ const mapDrawdown = (r: Row): Drawdown => ({
   repayment_date: str(r.repayment_date).slice(0, 10),
   repayment_amount: num(r.repayment_amount),
   is_repaid: Boolean(r.is_repaid),
+  repaid_amount: num(r.repaid_amount),
+  profit_rate: r.profit_rate === null || r.profit_rate === undefined || r.profit_rate === '' ? null : num(r.profit_rate),
+  duration_days: r.duration_days === null || r.duration_days === undefined || r.duration_days === '' ? null : num(r.duration_days),
   notes: str(r.notes),
   created_by: strOrNull(r.created_by),
 });
+
+/* ------------------------------------------------------------------ */
+/* Treasury domain helpers                                             */
+/* ------------------------------------------------------------------ */
+
+/** Outstanding balance of a drawdown (repayment value minus deductions so far). */
+const drawdownRemaining = (d: Drawdown): number =>
+  d.is_repaid ? 0 : round2(Math.max(0, d.repayment_amount - d.repaid_amount));
+
+/**
+ * Principal still utilized by a drawdown. Principal is released proportionally
+ * as repaid_amount grows: utilized = principal × (1 − repaid / repayment).
+ */
+const drawdownUtilized = (d: Drawdown): number => {
+  if (d.is_repaid) return 0;
+  if (d.repayment_amount <= 0) return d.principal_amount;
+  const ratio = Math.min(1, Math.max(0, d.repaid_amount / d.repayment_amount));
+  return round2(d.principal_amount * (1 - ratio));
+};
+
+/** Effective annualised profit rate (360-day basis) implied by a drawdown. */
+const impliedRate = (principal: number, repayment: number, days: number): number | null =>
+  principal > 0 && days > 0 ? Math.round(((repayment - principal) / principal) * (360 / days) * 100 * 10000) / 10000 : null;
+
+/** Returns the id of a payee with this name in the company, creating it if needed. */
+async function ensurePayeeId(companyId: string, name: string, known: NamedItem[]): Promise<string> {
+  const trimmed = name.trim() || 'Bank';
+  const local = known.find((p) => p.name.trim().toLowerCase() === trimmed.toLowerCase());
+  if (local) return local.id;
+  const { data: found, error: findErr } = await supabase
+    .from('payees')
+    .select('id')
+    .eq('company_id', companyId)
+    .ilike('name', trimmed)
+    .limit(1);
+  if (findErr) throw findErr;
+  if (found && found.length > 0) return str((found[0] as Row).id);
+  const { data, error } = await supabase.from('payees').insert({ company_id: companyId, name: trimmed }).select('id').single();
+  if (error) throw error;
+  return str((data as Row).id);
+}
+
+/** Inserts the unified-schedule payable that mirrors a facility drawdown's repayment. */
+async function insertBankRepaymentPayable(
+  d: Drawdown,
+  facility: Facility,
+  payees: NamedItem[],
+  userId: string,
+): Promise<void> {
+  const payeeId = await ensurePayeeId(d.company_id, facility.lender_name, payees);
+  const paid = round2(Math.min(d.repayment_amount, d.is_repaid ? d.repayment_amount : d.repaid_amount));
+  const { error } = await supabase.from('payables').insert({
+    company_id: d.company_id,
+    payee_id: payeeId,
+    category_id: null,
+    due_date: d.repayment_date,
+    total_amount: d.repayment_amount,
+    paid_amount: paid,
+    currency: facility.currency,
+    description: `Facility repayment — ${facility.lender_name} (drawdown of ${fmtDate(d.grant_date)}, principal ${fmtMoney(
+      d.principal_amount,
+      facility.currency,
+    )})`,
+    status: computeStatus(d.repayment_amount, paid),
+    is_recurring: false,
+    recurring_interval: null,
+    created_by: userId,
+    drawdown_id: d.id,
+    is_bank_repayment: true,
+  });
+  if (error) throw error;
+}
 
 /* ------------------------------------------------------------------ */
 /* Shared UI primitives                                                */
@@ -354,6 +441,18 @@ function CountdownBadge({ dueDate, status }: { dueDate: string; status: PayableS
     <span className={`inline-flex items-center gap-1 whitespace-nowrap rounded-full px-2 py-0.5 text-xs font-semibold ring-1 ring-inset ${cls}`}>
       {days < 0 ? <AlertTriangle className="h-3 w-3" /> : <CalendarClock className="h-3 w-3" />}
       {text}
+    </span>
+  );
+}
+
+function TypeBadge({ bank }: { bank: boolean }) {
+  return bank ? (
+    <span className="inline-flex items-center gap-1 whitespace-nowrap rounded-full bg-indigo-100 px-2 py-0.5 text-xs font-semibold text-indigo-700 ring-1 ring-inset ring-indigo-600/20">
+      <Landmark className="h-3 w-3" /> Bank Financing
+    </span>
+  ) : (
+    <span className="inline-flex items-center gap-1 whitespace-nowrap rounded-full bg-slate-100 px-2 py-0.5 text-xs font-semibold text-slate-600 ring-1 ring-inset ring-slate-500/20">
+      <Wallet className="h-3 w-3" /> Operational Payable
     </span>
   );
 }
@@ -721,7 +820,8 @@ function Dashboard({
   const utilizedByFacility = useMemo(() => {
     const map = new Map<string, number>();
     for (const d of drawdowns) {
-      if (!d.is_repaid) map.set(d.facility_id, (map.get(d.facility_id) ?? 0) + d.principal_amount);
+      const used = drawdownUtilized(d);
+      if (used > 0) map.set(d.facility_id, (map.get(d.facility_id) ?? 0) + used);
     }
     return map;
   }, [drawdowns]);
@@ -738,6 +838,7 @@ function Dashboard({
     return { availableCredit, upcoming, coverage: availableCredit - upcoming, dueCount: due.length, overdueCount };
   }, [facilities, payables, utilizedByFacility]);
 
+  const payeeNameMap = useMemo(() => new Map(payees.map((p) => [p.id, p.name])), [payees]);
   const currentCompany = companies.find((c) => c.id === companyId) ?? null;
 
   return (
@@ -814,9 +915,18 @@ function Dashboard({
 
             <KpiBar {...kpis} />
 
+            <InsightsPanel
+              payables={payables}
+              facilities={facilities}
+              drawdowns={drawdowns}
+              utilizedByFacility={utilizedByFacility}
+              availableCreditSAR={kpis.availableCredit}
+              payeeName={payeeNameMap}
+            />
+
             <div className="mb-4 mt-6 flex gap-1 border-b border-slate-200">
               <TabButton active={tab === 'payables'} onClick={() => setTab('payables')} icon={<Wallet className="h-4 w-4" />}>
-                Accounts Payable
+                All Payments &amp; Bank Repayments
               </TabButton>
               <TabButton active={tab === 'facilities'} onClick={() => setTab('facilities')} icon={<Landmark className="h-4 w-4" />}>
                 Credit Facilities &amp; Drawdowns
@@ -831,6 +941,8 @@ function Dashboard({
                 payees={payees}
                 categories={categories}
                 payables={payables}
+                facilities={facilities}
+                drawdowns={drawdowns}
                 reload={loadData}
                 notify={notify}
               />
@@ -841,6 +953,8 @@ function Dashboard({
                 canWrite={canWrite}
                 facilities={facilities}
                 drawdowns={drawdowns}
+                payables={payables}
+                payees={payees}
                 utilizedByFacility={utilizedByFacility}
                 reload={loadData}
                 notify={notify}
@@ -970,6 +1084,341 @@ function KpiBar({
 }
 
 /* ------------------------------------------------------------------ */
+/* AI Treasury Insights (collapsible)                                  */
+/* ------------------------------------------------------------------ */
+
+type InsightSeverity = 'critical' | 'warning' | 'info' | 'success';
+
+interface Insight {
+  key: string;
+  category: string;
+  severity: InsightSeverity;
+  title: string;
+  detail: string;
+  items: string[];
+}
+
+const SEVERITY_STYLES: Record<InsightSeverity, { box: string; icon: string; chip: string; dot: string }> = {
+  critical: { box: 'border-red-200 bg-red-50', icon: 'text-red-600', chip: 'bg-red-100 text-red-700', dot: 'bg-red-500' },
+  warning: { box: 'border-amber-200 bg-amber-50', icon: 'text-amber-600', chip: 'bg-amber-100 text-amber-700', dot: 'bg-amber-500' },
+  info: { box: 'border-sky-200 bg-sky-50', icon: 'text-sky-600', chip: 'bg-sky-100 text-sky-700', dot: 'bg-sky-500' },
+  success: { box: 'border-emerald-200 bg-emerald-50', icon: 'text-emerald-600', chip: 'bg-emerald-100 text-emerald-700', dot: 'bg-emerald-500' },
+};
+
+function buildInsights({
+  payables,
+  facilities,
+  drawdowns,
+  utilizedByFacility,
+  availableCreditSAR,
+  payeeName,
+}: {
+  payables: Payable[];
+  facilities: Facility[];
+  drawdowns: Drawdown[];
+  utilizedByFacility: Map<string, number>;
+  availableCreditSAR: number;
+  payeeName: Map<string, string>;
+}): Insight[] {
+  const insights: Insight[] = [];
+  const today = todayISO();
+  const horizon = addDays(today, 30);
+  const sar = (n: number) => fmtMoney(n, 'SAR');
+  const open = payables.filter((p) => p.status !== 'Paid' && p.total_amount - p.paid_amount > 0.005);
+  const outstandingSAR = (p: Payable) => toSAR(Math.max(0, p.total_amount - p.paid_amount), p.currency);
+  const label = (p: Payable) => payeeName.get(p.payee_id ?? '') ?? (p.is_bank_repayment ? 'Bank repayment' : 'Payable');
+
+  /* 1. Overdue alerts */
+  const overdue = open.filter((p) => p.due_date < today).sort((a, b) => (a.due_date < b.due_date ? -1 : 1));
+  if (overdue.length > 0) {
+    const total = overdue.reduce((s, p) => s + outstandingSAR(p), 0);
+    insights.push({
+      key: 'overdue',
+      category: 'Overdue Alert',
+      severity: 'critical',
+      title: `${overdue.length} overdue item${overdue.length === 1 ? '' : 's'} totalling ${sar(total)}`,
+      detail: 'Settle or reschedule these first — they already count against your 30-day liquidity.',
+      items: overdue.slice(0, 5).map(
+        (p) =>
+          `${label(p)} — ${fmtMoney(p.total_amount - p.paid_amount, p.currency)} due ${fmtDate(p.due_date)} (${daysBetween(p.due_date, today)} days overdue)${
+            p.is_bank_repayment ? ' · Bank Financing' : ''
+          }`,
+      ),
+    });
+  } else {
+    insights.push({
+      key: 'overdue',
+      category: 'Overdue Alert',
+      severity: 'success',
+      title: 'No overdue obligations',
+      detail: 'All payables and bank repayments are current.',
+      items: [],
+    });
+  }
+
+  /* 2. Cash crunch — dates in the next 30 days where cumulative outflows exceed available credit */
+  const upcoming = open.filter((p) => p.due_date <= horizon);
+  const byDate = new Map<string, number>();
+  for (const p of upcoming) {
+    const bucket = p.due_date < today ? today : p.due_date;
+    byDate.set(bucket, (byDate.get(bucket) ?? 0) + outstandingSAR(p));
+  }
+  const dates = [...byDate.keys()].sort();
+  let cumulative = 0;
+  const breaches: { date: string; cumulative: number; gap: number }[] = [];
+  for (const d of dates) {
+    cumulative += byDate.get(d) ?? 0;
+    if (cumulative > availableCreditSAR + 0.005) breaches.push({ date: d, cumulative, gap: cumulative - availableCreditSAR });
+  }
+  if (breaches.length > 0) {
+    const first = breaches[0];
+    insights.push({
+      key: 'crunch',
+      category: 'Cash Crunch',
+      severity: 'critical',
+      title: `Cash crunch from ${fmtDate(first.date)} — shortfall of ${sar(first.gap)}`,
+      detail: `Cumulative outflows exceed available credit (${sar(availableCreditSAR)}) on ${breaches.length} date${
+        breaches.length === 1 ? '' : 's'
+      } in the next 30 days. Arrange funding or defer payments before the first date.`,
+      items: breaches
+        .slice(0, 6)
+        .map((b) => `${fmtDate(b.date)} — cumulative outflow ${sar(b.cumulative)} · gap ${sar(b.gap)}`),
+    });
+  } else if (dates.length > 0) {
+    insights.push({
+      key: 'crunch',
+      category: 'Cash Crunch',
+      severity: 'success',
+      title: 'Available credit covers every outflow in the next 30 days',
+      detail: `Peak cumulative outflow ${sar(cumulative)} vs available credit ${sar(availableCreditSAR)} — headroom ${sar(
+        availableCreditSAR - cumulative,
+      )}.`,
+      items: [],
+    });
+  } else {
+    insights.push({
+      key: 'crunch',
+      category: 'Cash Crunch',
+      severity: 'info',
+      title: 'No outflows scheduled in the next 30 days',
+      detail: 'Nothing is due before ' + fmtDate(horizon) + '.',
+      items: [],
+    });
+  }
+
+  /* 3. Facility optimisation — cheapest facility with the most headroom */
+  const rated = facilities
+    .map((f) => {
+      const available = Math.max(0, f.total_limit - (utilizedByFacility.get(f.id) ?? 0));
+      const ds = drawdowns.filter((d) => d.facility_id === f.id);
+      let weight = 0;
+      let weighted = 0;
+      for (const d of ds) {
+        const days = d.duration_days ?? daysBetween(d.grant_date, d.repayment_date);
+        const r = d.profit_rate ?? impliedRate(d.principal_amount, d.repayment_amount, days);
+        if (r !== null) {
+          weighted += r * d.principal_amount;
+          weight += d.principal_amount;
+        }
+      }
+      const avgRate = weight > 0 ? weighted / weight : null;
+      return { f, available, availableSAR: toSAR(available, f.currency), avgRate, cost: f.admin_fee_rate + (avgRate ?? 0) };
+    })
+    .filter((x) => x.available > 0.005);
+  if (facilities.length === 0) {
+    insights.push({
+      key: 'facility',
+      category: 'Facility Optimization',
+      severity: 'info',
+      title: 'No credit facilities recorded',
+      detail: 'Add your bank facilities to get funding recommendations.',
+      items: [],
+    });
+  } else if (rated.length === 0) {
+    insights.push({
+      key: 'facility',
+      category: 'Facility Optimization',
+      severity: 'warning',
+      title: 'All facilities are fully utilized',
+      detail: 'No facility has available headroom. Repay drawdowns or negotiate a limit increase.',
+      items: [],
+    });
+  } else {
+    const cheapest = [...rated].sort((a, b) => a.cost - b.cost || b.availableSAR - a.availableSAR)[0];
+    const largest = [...rated].sort((a, b) => b.availableSAR - a.availableSAR)[0];
+    const need = upcoming.reduce((s, p) => s + outstandingSAR(p), 0);
+    const describe = (x: (typeof rated)[number]) =>
+      `${x.f.lender_name}: available ${fmtMoney(x.available, x.f.currency)} · admin fee ${x.f.admin_fee_rate.toFixed(2)}% · avg profit rate ${
+        x.avgRate === null ? 'n/a (no history)' : `${x.avgRate.toFixed(2)}%`
+      }`;
+    const covers = cheapest.availableSAR >= need;
+    insights.push({
+      key: 'facility',
+      category: 'Facility Optimization',
+      severity: 'info',
+      title: `Recommended: draw from ${cheapest.f.lender_name}`,
+      detail:
+        need > 0
+          ? covers
+            ? `Lowest cost facility with headroom; it alone covers the ${sar(need)} due in the next 30 days.`
+            : `Lowest cost facility with headroom, but it covers only ${sar(cheapest.availableSAR)} of the ${sar(need)} due in 30 days — top up from ${
+                largest.f.id === cheapest.f.id ? 'other lenders' : largest.f.lender_name
+              }.`
+          : 'Lowest combined cost (admin fee + average historical profit rate) among facilities with available headroom.',
+      items: [
+        `Lowest cost → ${describe(cheapest)}`,
+        ...(largest.f.id !== cheapest.f.id ? [`Highest available → ${describe(largest)}`] : []),
+        ...[...rated]
+          .sort((a, b) => a.cost - b.cost)
+          .filter((x) => x.f.id !== cheapest.f.id && x.f.id !== largest.f.id)
+          .slice(0, 3)
+          .map((x) => `Alternative → ${describe(x)}`),
+      ],
+    });
+  }
+
+  /* 4. Concentration & maturity risk — >40% of debt within any 7-day window */
+  const active = drawdowns
+    .filter((d) => drawdownRemaining(d) > 0.005)
+    .map((d) => {
+      const f = facilities.find((x) => x.id === d.facility_id);
+      return { d, f, amountSAR: toSAR(drawdownRemaining(d), f?.currency ?? 'SAR') };
+    })
+    .sort((a, b) => (a.d.repayment_date < b.d.repayment_date ? -1 : 1));
+  const totalDebt = active.reduce((s, x) => s + x.amountSAR, 0);
+  if (active.length === 0) {
+    insights.push({
+      key: 'concentration',
+      category: 'Concentration & Maturity Risk',
+      severity: 'success',
+      title: 'No outstanding bank debt',
+      detail: 'There are no active drawdowns maturing.',
+      items: [],
+    });
+  } else {
+    let best = { start: active[0].d.repayment_date, end: addDays(active[0].d.repayment_date, 6), sum: 0, count: 0 };
+    for (const x of active) {
+      const start = x.d.repayment_date;
+      const end = addDays(start, 6);
+      const inWindow = active.filter((y) => y.d.repayment_date >= start && y.d.repayment_date <= end);
+      const sum = inWindow.reduce((s, y) => s + y.amountSAR, 0);
+      if (sum > best.sum) best = { start, end, sum, count: inWindow.length };
+    }
+    const share = totalDebt > 0 ? (best.sum / totalDebt) * 100 : 0;
+    const windowItems = active
+      .filter((y) => y.d.repayment_date >= best.start && y.d.repayment_date <= best.end)
+      .map((y) => `${y.f?.lender_name ?? 'Lender'} — ${fmtMoney(drawdownRemaining(y.d), y.f?.currency)} due ${fmtDate(y.d.repayment_date)}`);
+    if (share > 40) {
+      insights.push({
+        key: 'concentration',
+        category: 'Concentration & Maturity Risk',
+        severity: 'warning',
+        title: `${share.toFixed(0)}% of bank debt matures between ${fmtDate(best.start)} and ${fmtDate(best.end)}`,
+        detail:
+          active.length === 1
+            ? `All outstanding debt (${sar(totalDebt)}) sits in a single drawdown. Plan its refinancing or repayment in advance.`
+            : `${sar(best.sum)} of ${sar(totalDebt)} falls due within one 7-day window (${best.count} drawdowns). Consider staggering maturities or pre-arranging rollover.`,
+        items: windowItems.slice(0, 6),
+      });
+    } else {
+      insights.push({
+        key: 'concentration',
+        category: 'Concentration & Maturity Risk',
+        severity: 'success',
+        title: 'Maturities are well spread',
+        detail: `The busiest 7-day window (${fmtDate(best.start)} – ${fmtDate(best.end)}) holds ${share.toFixed(0)}% of ${sar(
+          totalDebt,
+        )} outstanding debt — below the 40% threshold.`,
+        items: [],
+      });
+    }
+  }
+
+  return insights;
+}
+
+function InsightsPanel(props: {
+  payables: Payable[];
+  facilities: Facility[];
+  drawdowns: Drawdown[];
+  utilizedByFacility: Map<string, number>;
+  availableCreditSAR: number;
+  payeeName: Map<string, string>;
+}) {
+  const [open, setOpen] = useState(false);
+  const { payables, facilities, drawdowns, utilizedByFacility, availableCreditSAR, payeeName } = props;
+  const insights = useMemo(
+    () => buildInsights({ payables, facilities, drawdowns, utilizedByFacility, availableCreditSAR, payeeName }),
+    [payables, facilities, drawdowns, utilizedByFacility, availableCreditSAR, payeeName],
+  );
+  const alertCount = insights.filter((i) => i.severity === 'critical' || i.severity === 'warning').length;
+
+  return (
+    <div className="mt-4 overflow-hidden rounded-2xl border border-indigo-200 bg-gradient-to-r from-indigo-50 via-white to-emerald-50 shadow-sm">
+      <div className="flex flex-wrap items-center justify-between gap-3 px-5 py-3">
+        <div className="flex items-center gap-3">
+          <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-indigo-600 text-white">
+            <Sparkles className="h-5 w-5" />
+          </div>
+          <div>
+            <h2 className="text-sm font-bold text-slate-800">AI Treasury Insights</h2>
+            <p className="text-xs text-slate-500">
+              Automated analysis of this company&apos;s live payables, facilities and drawdowns
+              {alertCount > 0 && (
+                <span className="ml-2 rounded-full bg-red-100 px-2 py-0.5 font-semibold text-red-700">
+                  {alertCount} alert{alertCount === 1 ? '' : 's'}
+                </span>
+              )}
+            </p>
+          </div>
+        </div>
+        <button
+          type="button"
+          onClick={() => setOpen((v) => !v)}
+          className="inline-flex items-center gap-2 rounded-lg bg-indigo-600 px-4 py-2 text-sm font-semibold text-white shadow-sm transition hover:bg-indigo-700"
+        >
+          {open ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+          {open ? 'Hide Insights' : 'Show Insights'}
+        </button>
+      </div>
+
+      {open && (
+        <div className="grid gap-3 border-t border-indigo-100 bg-white/70 p-4 md:grid-cols-2">
+          {insights.map((i) => {
+            const st = SEVERITY_STYLES[i.severity];
+            const Icon =
+              i.severity === 'critical' ? AlertTriangle : i.severity === 'warning' ? AlertTriangle : i.severity === 'success' ? CheckCircle2 : Lightbulb;
+            return (
+              <div key={i.key} className={`rounded-xl border p-4 ${st.box}`}>
+                <div className="mb-1 flex items-center justify-between gap-2">
+                  <span className={`rounded-full px-2 py-0.5 text-[11px] font-bold uppercase tracking-wide ${st.chip}`}>{i.category}</span>
+                  <Icon className={`h-4 w-4 ${st.icon}`} />
+                </div>
+                <p className="text-sm font-semibold text-slate-800">{i.title}</p>
+                <p className="mt-1 text-xs text-slate-600">{i.detail}</p>
+                {i.items.length > 0 && (
+                  <ul className="mt-2 space-y-1 text-xs text-slate-700">
+                    {i.items.map((t, idx) => (
+                      <li key={idx} className="flex gap-1.5">
+                        <span className={`mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full ${st.dot}`} />
+                        <span>{t}</span>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </div>
+            );
+          })}
+          <p className="text-[11px] text-slate-400 md:col-span-2">
+            Amounts consolidated in SAR equivalent. Insights are generated in the browser from your data using treasury rules; verify before acting.
+          </p>
+        </div>
+      )}
+    </div>
+  );
+}
+
+/* ------------------------------------------------------------------ */
 /* Tab 1 — Accounts Payable                                            */
 /* ------------------------------------------------------------------ */
 
@@ -980,6 +1429,8 @@ function PayablesTab({
   payees,
   categories,
   payables,
+  facilities,
+  drawdowns,
   reload,
   notify,
 }: {
@@ -989,6 +1440,8 @@ function PayablesTab({
   payees: NamedItem[];
   categories: NamedItem[];
   payables: Payable[];
+  facilities: Facility[];
+  drawdowns: Drawdown[];
   reload: () => Promise<void>;
   notify: Notify;
 }) {
@@ -1004,6 +1457,8 @@ function PayablesTab({
 
   const [search, setSearch] = useState('');
   const [hidePaid, setHidePaid] = useState(true);
+  const [typeFilter, setTypeFilter] = useState<'all' | 'operational' | 'bank'>('all');
+  const [syncing, setSyncing] = useState(false);
   const [showCategories, setShowCategories] = useState(false);
   const [payTarget, setPayTarget] = useState<Payable | null>(null);
 
@@ -1021,14 +1476,57 @@ function PayablesTab({
     [payables],
   );
 
+  const facilityById = useMemo(() => new Map(facilities.map((f) => [f.id, f])), [facilities]);
+  const drawdownById = useMemo(() => new Map(drawdowns.map((d) => [d.id, d])), [drawdowns]);
+
+  /** Display name: lender for bank repayments, payee otherwise. */
+  const partyName = useCallback(
+    (p: Payable): string => {
+      if (p.drawdown_id) {
+        const d = drawdownById.get(p.drawdown_id);
+        const f = d ? facilityById.get(d.facility_id) : undefined;
+        if (f) return f.lender_name;
+      }
+      return payeeName.get(p.payee_id ?? '') ?? '—';
+    },
+    [drawdownById, facilityById, payeeName],
+  );
+
+  /** Active drawdowns that have no linked row in the unified schedule yet (e.g. created before the sync feature). */
+  const unsyncedDrawdowns = useMemo(() => {
+    const linked = new Set(payables.map((p) => p.drawdown_id).filter((x): x is string => !!x));
+    return drawdowns.filter((d) => !d.is_repaid && !linked.has(d.id));
+  }, [payables, drawdowns]);
+
+  const syncBankRepayments = async () => {
+    setSyncing(true);
+    let created = 0;
+    try {
+      for (const d of unsyncedDrawdowns) {
+        const f = facilityById.get(d.facility_id);
+        if (!f) continue;
+        await insertBankRepaymentPayable(d, f, payees, userId);
+        created += 1;
+      }
+      notify(`${created} bank repayment${created === 1 ? '' : 's'} added to the schedule.`);
+    } catch (err) {
+      notify(`Sync stopped after ${created} item(s): ${errorMessage(err)}`, 'error');
+    } finally {
+      setSyncing(false);
+      await reload();
+    }
+  };
+
   const visible = useMemo(() => {
     const q = search.trim().toLowerCase();
     return payables
       .filter((p) => (hidePaid ? p.status !== 'Paid' : true))
+      .filter((p) => (typeFilter === 'all' ? true : typeFilter === 'bank' ? p.is_bank_repayment : !p.is_bank_repayment))
       .filter((p) => {
         if (!q) return true;
         const hay = [
-          payeeName.get(p.payee_id ?? '') ?? '',
+          partyName(p),
+          p.is_bank_repayment ? 'bank financing' : 'operational payable',
           categoryName.get(p.category_id ?? '') ?? '',
           p.description,
           p.currency,
@@ -1041,7 +1539,7 @@ function PayablesTab({
         return hay.includes(q);
       })
       .sort((a, b) => (a.due_date === b.due_date ? a.id.localeCompare(b.id) : a.due_date < b.due_date ? -1 : 1));
-  }, [payables, hidePaid, search, payeeName, categoryName]);
+  }, [payables, hidePaid, typeFilter, search, partyName, categoryName]);
 
   const addPayee = async (name: string): Promise<string | null> => {
     const trimmed = name.trim();
@@ -1121,6 +1619,10 @@ function PayablesTab({
   };
 
   const deletePayable = async (p: Payable) => {
+    if (p.drawdown_id) {
+      notify('Bank repayments are managed from their facility drawdown. Delete the drawdown instead.', 'error');
+      return;
+    }
     if (!window.confirm('Delete this payable? This cannot be undone.')) return;
     const { error } = await supabase.from('payables').delete().eq('id', p.id);
     if (error) {
@@ -1229,9 +1731,20 @@ function PayablesTab({
       <div className="rounded-2xl border border-slate-200 bg-white shadow-sm">
         <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 px-5 py-3">
           <h2 className="flex items-center gap-2 text-sm font-bold text-slate-700">
-            <Wallet className="h-4 w-4 text-emerald-600" /> Payables ({visible.length})
+            <Wallet className="h-4 w-4 text-emerald-600" /> All Payments &amp; Bank Repayments ({visible.length})
           </h2>
           <div className="flex flex-wrap items-center gap-3">
+            {canWrite && unsyncedDrawdowns.length > 0 && (
+              <button type="button" className={btnSecondary} onClick={() => void syncBankRepayments()} disabled={syncing}>
+                {syncing ? <Loader2 className="h-4 w-4 animate-spin" /> : <RefreshCw className="h-4 w-4" />}
+                Sync {unsyncedDrawdowns.length} bank repayment{unsyncedDrawdowns.length === 1 ? '' : 's'}
+              </button>
+            )}
+            <select className={`${inputCls} w-48`} value={typeFilter} onChange={(e) => setTypeFilter(e.target.value as 'all' | 'operational' | 'bank')}>
+              <option value="all">All obligations</option>
+              <option value="operational">Operational payables</option>
+              <option value="bank">Bank financing</option>
+            </select>
             <div className="relative">
               <Search className="pointer-events-none absolute left-2.5 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
               <input className={`${inputCls} w-64 pl-8`} placeholder="Search payee, category, description…" value={search} onChange={(e) => setSearch(e.target.value)} />
@@ -1248,7 +1761,8 @@ function PayablesTab({
               <tr>
                 <th className="px-4 py-3">Due Date</th>
                 <th className="px-4 py-3">Countdown</th>
-                <th className="px-4 py-3">Payee</th>
+                <th className="px-4 py-3">Type</th>
+                <th className="px-4 py-3">Payee / Lender</th>
                 <th className="px-4 py-3">Category</th>
                 <th className="px-4 py-3">Description</th>
                 <th className="px-4 py-3 text-right">Total</th>
@@ -1260,7 +1774,7 @@ function PayablesTab({
             </thead>
             <tbody className="divide-y divide-slate-100">
               {visible.length === 0 ? (
-                <EmptyRow colSpan={canWrite ? 10 : 9} text="No payables to display." />
+                <EmptyRow colSpan={canWrite ? 11 : 10} text="No obligations to display." />
               ) : (
                 visible.map((p) => {
                   const outstanding = Math.max(0, p.total_amount - p.paid_amount);
@@ -1270,7 +1784,10 @@ function PayablesTab({
                       <td className="px-4 py-3">
                         <CountdownBadge dueDate={p.due_date} status={p.status} />
                       </td>
-                      <td className="px-4 py-3">{payeeName.get(p.payee_id ?? '') ?? '—'}</td>
+                      <td className="px-4 py-3">
+                        <TypeBadge bank={p.is_bank_repayment} />
+                      </td>
+                      <td className="px-4 py-3">{partyName(p)}</td>
                       <td className="px-4 py-3 text-slate-600">{categoryName.get(p.category_id ?? '') ?? '—'}</td>
                       <td className="max-w-xs px-4 py-3 text-slate-600">
                         <span className="line-clamp-2">{p.description || '—'}</span>
@@ -1298,7 +1815,13 @@ function PayablesTab({
                                 <Banknote className="h-3.5 w-3.5" /> Pay
                               </button>
                             )}
-                            <button type="button" className={btnDangerGhost} onClick={() => void deletePayable(p)} title="Delete">
+                            <button
+                              type="button"
+                              className={btnDangerGhost}
+                              onClick={() => void deletePayable(p)}
+                              disabled={!!p.drawdown_id}
+                              title={p.drawdown_id ? 'Managed from the facility drawdown' : 'Delete'}
+                            >
                               <Trash2 className="h-4 w-4" />
                             </button>
                           </div>
@@ -1331,7 +1854,8 @@ function PayablesTab({
       {payTarget && (
         <PaymentModal
           payable={payTarget}
-          payeeLabel={payeeName.get(payTarget.payee_id ?? '') ?? '—'}
+          payeeLabel={partyName(payTarget)}
+          drawdown={payTarget.drawdown_id ? drawdownById.get(payTarget.drawdown_id) ?? null : null}
           userId={userId}
           onClose={() => setPayTarget(null)}
           reload={reload}
@@ -1577,10 +2101,11 @@ function CategoryModal({
   );
 }
 
-/* Partial / full payment modal (auto-generates the next recurring payable) */
+/* Lump-sum payment confirmation (auto-generates the next recurring payable and syncs bank drawdowns) */
 function PaymentModal({
   payable,
   payeeLabel,
+  drawdown,
   userId,
   onClose,
   reload,
@@ -1588,35 +2113,20 @@ function PaymentModal({
 }: {
   payable: Payable;
   payeeLabel: string;
+  drawdown: Drawdown | null;
   userId: string;
   onClose: () => void;
   reload: () => Promise<void>;
   notify: Notify;
 }) {
   const outstanding = round2(Math.max(0, payable.total_amount - payable.paid_amount));
-  const [mode, setMode] = useState<'full' | 'partial'>('full');
-  const [amount, setAmount] = useState(String(outstanding));
   const [busy, setBusy] = useState(false);
 
-  const payNow = mode === 'full' ? outstanding : round2(num(amount));
-
-  const submit = async (e: FormEvent) => {
-    e.preventDefault();
-    if (payNow <= 0) {
-      notify('Payment amount must be greater than zero.', 'error');
-      return;
-    }
-    if (payNow > outstanding + 0.005) {
-      notify('Payment exceeds the outstanding balance.', 'error');
-      return;
-    }
+  const confirm = async () => {
     setBusy(true);
-    const newPaid = round2(Math.min(payable.total_amount, payable.paid_amount + payNow));
-    const newStatus = computeStatus(payable.total_amount, newPaid);
-
     const { error } = await supabase
       .from('payables')
-      .update({ paid_amount: newPaid, status: newStatus })
+      .update({ paid_amount: payable.total_amount, status: 'Paid' })
       .eq('id', payable.id);
     if (error) {
       setBusy(false);
@@ -1624,8 +2134,26 @@ function PaymentModal({
       return;
     }
 
-    let message = newStatus === 'Paid' ? 'Payable fully paid.' : 'Partial payment recorded.';
-    if (newStatus === 'Paid' && payable.is_recurring && payable.recurring_interval) {
+    let message = 'Payment recorded — item marked as Paid.';
+    let failed = false;
+
+    // Bank repayment: settle the linked drawdown and release its principal back to the facility.
+    if (payable.drawdown_id) {
+      const repaymentAmount = drawdown ? drawdown.repayment_amount : payable.total_amount;
+      const { error: ddErr } = await supabase
+        .from('facility_drawdowns')
+        .update({ repaid_amount: repaymentAmount, is_repaid: true })
+        .eq('id', payable.drawdown_id);
+      if (ddErr) {
+        failed = true;
+        notify(`Paid, but the linked drawdown could not be updated: ${ddErr.message}`, 'error');
+      } else {
+        message += ' Linked drawdown settled and principal released to the facility limit.';
+      }
+    }
+
+    // Recurring operational payable: schedule the next one.
+    if (!failed && payable.is_recurring && payable.recurring_interval && !payable.is_bank_repayment) {
       const nextDue = addMonths(payable.due_date, INTERVAL_MONTHS[payable.recurring_interval]);
       const { error: recErr } = await supabase.from('payables').insert({
         company_id: payable.company_id,
@@ -1640,29 +2168,32 @@ function PaymentModal({
         is_recurring: true,
         recurring_interval: payable.recurring_interval,
         created_by: userId,
+        is_bank_repayment: false,
       });
       if (recErr) {
+        failed = true;
         notify(`Paid, but the next recurring payable could not be created: ${recErr.message}`, 'error');
-        setBusy(false);
-        await reload();
-        onClose();
-        return;
+      } else {
+        message += ` Next ${payable.recurring_interval.toLowerCase()} payable scheduled for ${fmtDate(nextDue)}.`;
       }
-      message += ` Next ${payable.recurring_interval.toLowerCase()} payable scheduled for ${fmtDate(nextDue)}.`;
     }
 
     setBusy(false);
     await reload();
-    notify(message);
+    if (!failed) notify(message);
     onClose();
   };
 
   return (
-    <Modal title="Record Payment" icon={<CircleDollarSign className="h-5 w-5 text-emerald-600" />} onClose={onClose}>
-      <form onSubmit={submit} className="space-y-4">
+    <Modal title="Confirm Payment" icon={<CircleDollarSign className="h-5 w-5 text-emerald-600" />} onClose={onClose}>
+      <div className="space-y-4">
+        <div className="flex items-center justify-between">
+          <TypeBadge bank={payable.is_bank_repayment} />
+          <StatusBadge status={payable.status} />
+        </div>
         <div className="rounded-lg bg-slate-50 p-3 text-sm">
           <div className="flex justify-between">
-            <span className="text-slate-500">Payee</span>
+            <span className="text-slate-500">{payable.is_bank_repayment ? 'Lender' : 'Payee'}</span>
             <span className="font-semibold">{payeeLabel}</span>
           </div>
           <div className="mt-1 flex justify-between">
@@ -1673,61 +2204,32 @@ function PaymentModal({
             <span className="text-slate-500">Total</span>
             <span>{fmtMoney(payable.total_amount, payable.currency)}</span>
           </div>
-          <div className="mt-1 flex justify-between">
-            <span className="text-slate-500">Already Paid</span>
-            <span>{fmtMoney(payable.paid_amount, payable.currency)}</span>
-          </div>
+          {payable.paid_amount > 0 && (
+            <div className="mt-1 flex justify-between">
+              <span className="text-slate-500">Already Paid</span>
+              <span>{fmtMoney(payable.paid_amount, payable.currency)}</span>
+            </div>
+          )}
           <div className="mt-2 flex justify-between border-t border-slate-200 pt-2">
-            <span className="font-semibold text-slate-600">Outstanding</span>
+            <span className="font-semibold text-slate-600">Amount to pay now</span>
             <span className="font-bold text-slate-800">{fmtMoney(outstanding, payable.currency)}</span>
           </div>
         </div>
 
-        <div className="grid grid-cols-2 rounded-lg bg-slate-100 p-1 text-sm font-medium">
-          <button
-            type="button"
-            onClick={() => {
-              setMode('full');
-              setAmount(String(outstanding));
-            }}
-            className={`rounded-md py-1.5 transition ${mode === 'full' ? 'bg-white text-slate-800 shadow' : 'text-slate-500'}`}
-          >
-            Full Payment
-          </button>
-          <button
-            type="button"
-            onClick={() => {
-              setMode('partial');
-              setAmount('');
-            }}
-            className={`rounded-md py-1.5 transition ${mode === 'partial' ? 'bg-white text-slate-800 shadow' : 'text-slate-500'}`}
-          >
-            Partial Payment
-          </button>
-        </div>
+        <p className="text-xs text-slate-500">
+          This settles the full outstanding balance as a single lump-sum payment and marks the item as <strong>Paid</strong>.
+        </p>
 
-        <div>
-          <label className={labelCls}>Payment Amount ({payable.currency})</label>
-          <input
-            type="number"
-            min="0.01"
-            step="0.01"
-            max={outstanding}
-            className={inputCls}
-            value={mode === 'full' ? String(outstanding) : amount}
-            onChange={(e) => setAmount(e.target.value)}
-            disabled={mode === 'full'}
-            required
-          />
-          {mode === 'partial' && payNow > 0 && payNow <= outstanding && (
-            <p className="mt-1 text-xs text-slate-500">Remaining after payment: {fmtMoney(round2(outstanding - payNow), payable.currency)}</p>
-          )}
-        </div>
-
-        {payable.is_recurring && payable.recurring_interval && (
+        {payable.is_bank_repayment && (
+          <p className="flex items-start gap-2 rounded-lg bg-indigo-50 px-3 py-2 text-xs text-indigo-700">
+            <Landmark className="mt-0.5 h-4 w-4 shrink-0" />
+            The linked facility drawdown will be marked as repaid and its principal released back to the lender&apos;s available limit.
+          </p>
+        )}
+        {payable.is_recurring && payable.recurring_interval && !payable.is_bank_repayment && (
           <p className="flex items-center gap-2 rounded-lg bg-violet-50 px-3 py-2 text-xs text-violet-700">
             <RotateCcw className="h-4 w-4" />
-            Recurring ({payable.recurring_interval}): the next payable will be created automatically once this one is fully paid.
+            Recurring ({payable.recurring_interval}): the next payable will be created automatically.
           </p>
         )}
 
@@ -1735,12 +2237,12 @@ function PaymentModal({
           <button type="button" className={btnSecondary} onClick={onClose}>
             Cancel
           </button>
-          <button type="submit" className={btnPrimary} disabled={busy}>
+          <button type="button" className={btnPrimary} disabled={busy} onClick={() => void confirm()}>
             {busy ? <Loader2 className="h-4 w-4 animate-spin" /> : <Check className="h-4 w-4" />}
-            Confirm Payment
+            Pay {fmtMoney(outstanding, payable.currency)}
           </button>
         </div>
-      </form>
+      </div>
     </Modal>
   );
 }
@@ -1755,6 +2257,8 @@ function FacilitiesTab({
   canWrite,
   facilities,
   drawdowns,
+  payables,
+  payees,
   utilizedByFacility,
   reload,
   notify,
@@ -1764,22 +2268,28 @@ function FacilitiesTab({
   canWrite: boolean;
   facilities: Facility[];
   drawdowns: Drawdown[];
+  payables: Payable[];
+  payees: NamedItem[];
   utilizedByFacility: Map<string, number>;
   reload: () => Promise<void>;
   notify: Notify;
 }) {
   const [selectedFacility, setSelectedFacility] = useState<string | null>(null);
   const [showAddFacility, setShowAddFacility] = useState(false);
+  const [deductionTarget, setDeductionTarget] = useState<Drawdown | null>(null);
 
   // Drawdown form
   const [facilityId, setFacilityId] = useState('');
   const [grantDate, setGrantDate] = useState(todayISO());
   const [principal, setPrincipal] = useState('');
-  const [repaymentDate, setRepaymentDate] = useState(addDays(todayISO(), 90));
-  const [repaymentAmount, setRepaymentAmount] = useState('');
+  const [calcMode, setCalcMode] = useState<'rate' | 'exact'>('rate');
+  const [durationInput, setDurationInput] = useState('90');
+  const [rateInput, setRateInput] = useState('');
+  const [repaymentDateInput, setRepaymentDateInput] = useState(addDays(todayISO(), 90));
+  const [repaymentAmountInput, setRepaymentAmountInput] = useState('');
   const [notes, setNotes] = useState('');
   const [saving, setSaving] = useState(false);
-  const [togglingId, setTogglingId] = useState<string | null>(null);
+  const [busyId, setBusyId] = useState<string | null>(null);
 
   useEffect(() => {
     setSelectedFacility(null);
@@ -1796,11 +2306,23 @@ function FacilitiesTab({
     return map;
   }, [drawdowns]);
 
+  const outstandingByFacility = useMemo(() => {
+    const map = new Map<string, number>();
+    for (const d of drawdowns) map.set(d.facility_id, (map.get(d.facility_id) ?? 0) + drawdownRemaining(d));
+    return map;
+  }, [drawdowns]);
+
   const drawdownCount = useMemo(() => {
     const map = new Map<string, number>();
     for (const d of drawdowns) map.set(d.facility_id, (map.get(d.facility_id) ?? 0) + 1);
     return map;
   }, [drawdowns]);
+
+  const linkedPayableCount = useMemo(() => {
+    const map = new Map<string, number>();
+    for (const p of payables) if (p.drawdown_id) map.set(p.drawdown_id, (map.get(p.drawdown_id) ?? 0) + 1);
+    return map;
+  }, [payables]);
 
   const visibleDrawdowns = useMemo(
     () =>
@@ -1812,74 +2334,142 @@ function FacilitiesTab({
 
   const formFacility = facilityById.get(facilityId) ?? null;
   const formAvailable = formFacility ? formFacility.total_limit - (utilizedByFacility.get(formFacility.id) ?? 0) : 0;
-  const previewMargin = round2(num(repaymentAmount) - num(principal));
-  const previewDuration = grantDate && repaymentDate ? daysBetween(grantDate, repaymentDate) : 0;
+
+  /* Calculator */
+  const calc = useMemo(() => {
+    const p = round2(num(principal));
+    if (calcMode === 'rate') {
+      const days = Math.max(0, Math.round(num(durationInput)));
+      const rate = num(rateInput);
+      const margin = round2(p * (rate / 100) * (days / 360));
+      return {
+        principal: p,
+        durationDays: days,
+        profitRate: rate as number | null,
+        repaymentDate: grantDate && days > 0 ? addDays(grantDate, days) : '',
+        margin,
+        repaymentAmount: round2(p + margin),
+      };
+    }
+    const days = grantDate && repaymentDateInput ? daysBetween(grantDate, repaymentDateInput) : 0;
+    const repayment = round2(num(repaymentAmountInput));
+    return {
+      principal: p,
+      durationDays: days,
+      profitRate: impliedRate(p, repayment, days),
+      repaymentDate: repaymentDateInput,
+      margin: round2(repayment - p),
+      repaymentAmount: repayment,
+    };
+  }, [principal, calcMode, durationInput, rateInput, grantDate, repaymentDateInput, repaymentAmountInput]);
 
   const submitDrawdown = async (e: FormEvent) => {
     e.preventDefault();
-    const p = round2(num(principal));
-    const r = round2(num(repaymentAmount));
     if (!formFacility) {
       notify('Please select a lender.', 'error');
       return;
     }
-    if (p <= 0) {
+    if (calc.principal <= 0) {
       notify('Principal amount must be greater than zero.', 'error');
       return;
     }
-    if (r < p) {
+    if (!grantDate || calc.durationDays <= 0 || !calc.repaymentDate) {
+      notify(calcMode === 'rate' ? 'Duration must be at least 1 day.' : 'Repayment date must be after the grant date.', 'error');
+      return;
+    }
+    if (calcMode === 'rate' && num(rateInput) < 0) {
+      notify('Profit rate cannot be negative.', 'error');
+      return;
+    }
+    if (calc.repaymentAmount < calc.principal) {
       notify('Repayment amount cannot be less than the principal.', 'error');
       return;
     }
-    if (!grantDate || !repaymentDate || daysBetween(grantDate, repaymentDate) <= 0) {
-      notify('Repayment date must be after the grant date.', 'error');
-      return;
-    }
-    if (p > formAvailable + 0.005) {
+    if (calc.principal > formAvailable + 0.005) {
       notify(`Principal exceeds the available balance (${fmtMoney(formAvailable, formFacility.currency)}).`, 'error');
       return;
     }
     setSaving(true);
-    const { error } = await supabase.from('facility_drawdowns').insert({
-      company_id: companyId,
-      facility_id: formFacility.id,
-      grant_date: grantDate,
-      principal_amount: p,
-      repayment_date: repaymentDate,
-      repayment_amount: r,
-      is_repaid: false,
-      notes: notes.trim(),
-      created_by: userId,
-    });
-    setSaving(false);
-    if (error) {
-      notify(`Could not save drawdown: ${error.message}`, 'error');
+    const { data, error } = await supabase
+      .from('facility_drawdowns')
+      .insert({
+        company_id: companyId,
+        facility_id: formFacility.id,
+        grant_date: grantDate,
+        principal_amount: calc.principal,
+        repayment_date: calc.repaymentDate,
+        repayment_amount: calc.repaymentAmount,
+        repaid_amount: 0,
+        profit_rate: calc.profitRate,
+        duration_days: calc.durationDays,
+        is_repaid: false,
+        notes: notes.trim(),
+        created_by: userId,
+      })
+      .select('*')
+      .single();
+    if (error || !data) {
+      setSaving(false);
+      notify(`Could not save drawdown: ${error ? error.message : 'no data returned'}`, 'error');
       return;
     }
+
+    // Automatic sync: add the repayment to the unified payments schedule.
+    let synced = true;
+    try {
+      await insertBankRepaymentPayable(mapDrawdown(data as Row), formFacility, payees, userId);
+    } catch (err) {
+      synced = false;
+      notify(`Drawdown saved, but its repayment could not be added to the payments schedule: ${errorMessage(err)}`, 'error');
+    }
+    setSaving(false);
     setPrincipal('');
-    setRepaymentAmount('');
+    setRepaymentAmountInput('');
     setNotes('');
     await reload();
-    notify('Drawdown added.');
+    if (synced) notify(`Drawdown added. Repayment of ${fmtMoney(calc.repaymentAmount, formFacility.currency)} scheduled for ${fmtDate(calc.repaymentDate)}.`);
   };
 
-  const toggleRepaid = async (d: Drawdown) => {
-    setTogglingId(d.id);
-    const { error } = await supabase.from('facility_drawdowns').update({ is_repaid: !d.is_repaid }).eq('id', d.id);
-    setTogglingId(null);
+  const reopenDrawdown = async (d: Drawdown) => {
+    if (!window.confirm('Reopen this drawdown? Paid-so-far will be reset to zero and the full principal re-utilized.')) return;
+    setBusyId(d.id);
+    const { error } = await supabase.from('facility_drawdowns').update({ is_repaid: false, repaid_amount: 0 }).eq('id', d.id);
+    if (!error) {
+      const { error: pErr } = await supabase
+        .from('payables')
+        .update({ paid_amount: 0, status: 'Unpaid' })
+        .eq('drawdown_id', d.id);
+      if (pErr) notify(`Drawdown reopened, but the linked payment could not be reset: ${pErr.message}`, 'error');
+    }
+    setBusyId(null);
     if (error) {
       notify(`Update failed: ${error.message}`, 'error');
       return;
     }
     await reload();
-    notify(d.is_repaid ? 'Drawdown reopened — principal re-utilized.' : 'Drawdown marked repaid — principal released to the lender limit.');
+    notify('Drawdown reopened — principal re-utilized.');
   };
 
   const deleteDrawdown = async (d: Drawdown) => {
-    if (!window.confirm('Delete this drawdown? This cannot be undone.')) return;
+    const linked = linkedPayableCount.get(d.id) ?? 0;
+    const msg = linked
+      ? 'Delete this drawdown and its linked repayment in the payments schedule? This cannot be undone.'
+      : 'Delete this drawdown? This cannot be undone.';
+    if (!window.confirm(msg)) return;
+    setBusyId(d.id);
+    if (linked) {
+      const { error: pErr } = await supabase.from('payables').delete().eq('drawdown_id', d.id);
+      if (pErr) {
+        setBusyId(null);
+        notify(`Could not delete the linked repayment: ${pErr.message}`, 'error');
+        return;
+      }
+    }
     const { error } = await supabase.from('facility_drawdowns').delete().eq('id', d.id);
+    setBusyId(null);
     if (error) {
       notify(`Could not delete drawdown: ${error.message}`, 'error');
+      await reload();
       return;
     }
     await reload();
@@ -1901,6 +2491,8 @@ function FacilitiesTab({
     await reload();
     notify('Facility deleted.');
   };
+
+  const cur = formFacility?.currency;
 
   return (
     <div className="space-y-6">
@@ -1931,6 +2523,7 @@ function FacilitiesTab({
                 <th className="px-4 py-3 text-right">General Limit</th>
                 <th className="px-4 py-3 text-right">Active Utilized</th>
                 <th className="px-4 py-3 text-right">Available Balance</th>
+                <th className="px-4 py-3 text-right">Outstanding Repayments</th>
                 <th className="px-4 py-3 text-right">Admin Fee %</th>
                 <th className="px-4 py-3 text-right">Total Profit Margin</th>
                 {canWrite && <th className="px-4 py-3" />}
@@ -1938,7 +2531,7 @@ function FacilitiesTab({
             </thead>
             <tbody className="divide-y divide-slate-100">
               {facilities.length === 0 ? (
-                <EmptyRow colSpan={canWrite ? 7 : 6} text="No credit facilities yet." />
+                <EmptyRow colSpan={canWrite ? 8 : 7} text="No credit facilities yet." />
               ) : (
                 facilities.map((f) => {
                   const utilized = utilizedByFacility.get(f.id) ?? 0;
@@ -1966,6 +2559,7 @@ function FacilitiesTab({
                       <td className={`whitespace-nowrap px-4 py-3 text-right font-semibold ${available < 0 ? 'text-red-600' : 'text-emerald-700'}`}>
                         {fmtMoney(available, f.currency)}
                       </td>
+                      <td className="whitespace-nowrap px-4 py-3 text-right">{fmtMoney(outstandingByFacility.get(f.id) ?? 0, f.currency)}</td>
                       <td className="whitespace-nowrap px-4 py-3 text-right">{f.admin_fee_rate.toFixed(2)}%</td>
                       <td className="whitespace-nowrap px-4 py-3 text-right font-medium">{fmtMoney(marginByFacility.get(f.id) ?? 0, f.currency)}</td>
                       {canWrite && (
@@ -1993,12 +2587,31 @@ function FacilitiesTab({
         </div>
       </div>
 
-      {/* Drawdown form */}
+      {/* Drawdown form with 2-mode calculator */}
       {canWrite && facilities.length > 0 && (
         <form onSubmit={submitDrawdown} className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
-          <h2 className="mb-4 flex items-center gap-2 text-sm font-bold text-slate-700">
-            <Plus className="h-4 w-4 text-emerald-600" /> New Drawdown
-          </h2>
+          <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
+            <h2 className="flex items-center gap-2 text-sm font-bold text-slate-700">
+              <Calculator className="h-4 w-4 text-emerald-600" /> Record New Facility Drawdown
+            </h2>
+            <div className="grid grid-cols-2 rounded-lg bg-slate-100 p-1 text-xs font-semibold">
+              <button
+                type="button"
+                onClick={() => setCalcMode('rate')}
+                className={`rounded-md px-3 py-1.5 transition ${calcMode === 'rate' ? 'bg-white text-slate-800 shadow' : 'text-slate-500'}`}
+              >
+                A · By Duration &amp; Rate
+              </button>
+              <button
+                type="button"
+                onClick={() => setCalcMode('exact')}
+                className={`rounded-md px-3 py-1.5 transition ${calcMode === 'exact' ? 'bg-white text-slate-800 shadow' : 'text-slate-500'}`}
+              >
+                B · By Repayment Value &amp; Date
+              </button>
+            </div>
+          </div>
+
           <div className="grid gap-4 md:grid-cols-3 lg:grid-cols-6">
             <div className="lg:col-span-2">
               <label className={labelCls}>Lender</label>
@@ -2022,29 +2635,53 @@ function FacilitiesTab({
               <label className={labelCls}>Principal Amount</label>
               <input type="number" min="0" step="0.01" className={inputCls} value={principal} onChange={(e) => setPrincipal(e.target.value)} placeholder="0.00" required />
             </div>
-            <div>
-              <label className={labelCls}>Repayment Date</label>
-              <input type="date" className={inputCls} value={repaymentDate} onChange={(e) => setRepaymentDate(e.target.value)} required />
+
+            {calcMode === 'rate' ? (
+              <>
+                <div>
+                  <label className={labelCls}>Duration (Days)</label>
+                  <input type="number" min="1" step="1" className={inputCls} value={durationInput} onChange={(e) => setDurationInput(e.target.value)} required />
+                </div>
+                <div>
+                  <label className={labelCls}>Profit Rate (%)</label>
+                  <input type="number" min="0" step="0.0001" className={inputCls} value={rateInput} onChange={(e) => setRateInput(e.target.value)} placeholder="e.g. 6.5" required />
+                </div>
+              </>
+            ) : (
+              <>
+                <div>
+                  <label className={labelCls}>Repayment Date</label>
+                  <input type="date" className={inputCls} value={repaymentDateInput} onChange={(e) => setRepaymentDateInput(e.target.value)} required />
+                </div>
+                <div>
+                  <label className={labelCls}>Repayment Amount</label>
+                  <input type="number" min="0" step="0.01" className={inputCls} value={repaymentAmountInput} onChange={(e) => setRepaymentAmountInput(e.target.value)} placeholder="0.00" required />
+                </div>
+              </>
+            )}
+
+            <div className="md:col-span-3 lg:col-span-6">
+              <div className="grid grid-cols-2 gap-3 rounded-xl border border-emerald-100 bg-emerald-50/60 p-3 sm:grid-cols-5">
+                <CalcCell label="Repayment Date" value={calc.repaymentDate ? fmtDate(calc.repaymentDate) : '—'} auto={calcMode === 'rate'} />
+                <CalcCell label="Duration" value={`${calc.durationDays} days`} auto={calcMode === 'exact'} />
+                <CalcCell
+                  label="Profit Rate"
+                  value={calc.profitRate === null ? '—' : `${calc.profitRate.toFixed(calcMode === 'rate' ? 2 : 4)}%`}
+                  auto={calcMode === 'exact'}
+                />
+                <CalcCell label="Profit Margin" value={fmtMoney(calc.margin, cur)} auto danger={calc.margin < 0} />
+                <CalcCell label="Repayment Amount" value={fmtMoney(calc.repaymentAmount, cur)} auto={calcMode === 'rate'} strong />
+              </div>
+              <p className="mt-1 text-[11px] text-slate-500">
+                {calcMode === 'rate'
+                  ? 'Profit Margin = Principal × (Rate ÷ 100) × (Days ÷ 360). Repayment Date = Grant Date + Days.'
+                  : 'Duration = Repayment Date − Grant Date. Profit Margin = Repayment Amount − Principal. Rate shown is the implied annual rate (360-day basis).'}
+              </p>
             </div>
-            <div>
-              <label className={labelCls}>Repayment Amount</label>
-              <input type="number" min="0" step="0.01" className={inputCls} value={repaymentAmount} onChange={(e) => setRepaymentAmount(e.target.value)} placeholder="0.00" required />
-            </div>
-            <div className="md:col-span-2 lg:col-span-3">
+
+            <div className="md:col-span-2 lg:col-span-5">
               <label className={labelCls}>Notes</label>
               <input className={inputCls} value={notes} onChange={(e) => setNotes(e.target.value)} placeholder="Optional" />
-            </div>
-            <div className="flex items-end gap-4 text-xs text-slate-600 lg:col-span-2">
-              <div>
-                <p className={labelCls}>Profit Margin</p>
-                <p className={`text-sm font-semibold ${previewMargin < 0 ? 'text-red-600' : 'text-slate-800'}`}>
-                  {fmtMoney(previewMargin, formFacility?.currency)}
-                </p>
-              </div>
-              <div>
-                <p className={labelCls}>Duration</p>
-                <p className="text-sm font-semibold text-slate-800">{previewDuration} days</p>
-              </div>
             </div>
             <div className="flex items-end">
               <button type="submit" className={`${btnPrimary} w-full`} disabled={saving}>
@@ -2076,74 +2713,103 @@ function FacilitiesTab({
                 <th className="px-4 py-3">Lender</th>
                 <th className="px-4 py-3">Grant Date</th>
                 <th className="px-4 py-3 text-right">Principal</th>
-                <th className="px-4 py-3">Repayment Date</th>
-                <th className="px-4 py-3 text-right">Repayment Amount</th>
-                <th className="px-4 py-3 text-right">Profit Margin</th>
+                <th className="px-4 py-3 text-right">Rate</th>
                 <th className="px-4 py-3 text-right">Duration</th>
+                <th className="px-4 py-3">Repayment Date</th>
+                <th className="px-4 py-3 text-right">Repayment Value</th>
+                <th className="px-4 py-3 text-right">Paid So Far</th>
+                <th className="px-4 py-3 text-right">Remaining Balance</th>
+                <th className="px-4 py-3 text-right">Profit Margin</th>
+                <th className="px-4 py-3 text-right">Utilized</th>
                 <th className="px-4 py-3">Status</th>
-                <th className="px-4 py-3">Notes</th>
                 {canWrite && <th className="px-4 py-3 text-right">Actions</th>}
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
               {visibleDrawdowns.length === 0 ? (
-                <EmptyRow colSpan={canWrite ? 10 : 9} text="No drawdowns to display." />
+                <EmptyRow colSpan={canWrite ? 13 : 12} text="No drawdowns to display." />
               ) : (
                 visibleDrawdowns.map((d) => {
                   const f = facilityById.get(d.facility_id);
-                  const cur = f?.currency;
+                  const c = f?.currency;
                   const margin = d.repayment_amount - d.principal_amount;
-                  const duration = daysBetween(d.grant_date, d.repayment_date);
+                  const duration = d.duration_days ?? daysBetween(d.grant_date, d.repayment_date);
+                  const remaining = drawdownRemaining(d);
+                  const paidSoFar = d.is_repaid ? d.repayment_amount : Math.min(d.repaid_amount, d.repayment_amount);
                   const daysToRepay = daysBetween(todayISO(), d.repayment_date);
+                  const rate = d.profit_rate ?? impliedRate(d.principal_amount, d.repayment_amount, duration);
+                  const progress = d.repayment_amount > 0 ? Math.min(100, (paidSoFar / d.repayment_amount) * 100) : 0;
                   return (
                     <tr key={d.id} className={`hover:bg-slate-50 ${d.is_repaid ? 'text-slate-400' : ''}`}>
-                      <td className="whitespace-nowrap px-4 py-3 font-medium">{f?.lender_name ?? '—'}</td>
+                      <td className="whitespace-nowrap px-4 py-3 font-medium" title={d.notes || undefined}>
+                        {f?.lender_name ?? '—'}
+                        {d.notes && <p className="max-w-[180px] truncate text-xs font-normal text-slate-400">{d.notes}</p>}
+                      </td>
                       <td className="whitespace-nowrap px-4 py-3">{fmtDate(d.grant_date)}</td>
-                      <td className="whitespace-nowrap px-4 py-3 text-right">{fmtMoney(d.principal_amount, cur)}</td>
+                      <td className="whitespace-nowrap px-4 py-3 text-right">{fmtMoney(d.principal_amount, c)}</td>
+                      <td className="whitespace-nowrap px-4 py-3 text-right">{rate === null ? '—' : `${rate.toFixed(2)}%`}</td>
+                      <td className="whitespace-nowrap px-4 py-3 text-right">{duration} days</td>
                       <td className="whitespace-nowrap px-4 py-3">
                         {fmtDate(d.repayment_date)}
                         {!d.is_repaid && daysToRepay < 0 && <span className="ml-2 text-xs font-semibold text-red-600">overdue</span>}
                       </td>
-                      <td className="whitespace-nowrap px-4 py-3 text-right">{fmtMoney(d.repayment_amount, cur)}</td>
-                      <td className="whitespace-nowrap px-4 py-3 text-right font-semibold">{fmtMoney(margin, cur)}</td>
-                      <td className="whitespace-nowrap px-4 py-3 text-right">{duration} days</td>
+                      <td className="whitespace-nowrap px-4 py-3 text-right">{fmtMoney(d.repayment_amount, c)}</td>
+                      <td className="whitespace-nowrap px-4 py-3 text-right">
+                        {fmtMoney(paidSoFar, c)}
+                        <div className="ml-auto mt-1 h-1.5 w-20 overflow-hidden rounded-full bg-slate-200">
+                          <div className="h-full rounded-full bg-emerald-500" style={{ width: `${progress}%` }} />
+                        </div>
+                      </td>
+                      <td className={`whitespace-nowrap px-4 py-3 text-right font-semibold ${remaining > 0 ? 'text-slate-800' : ''}`}>
+                        {fmtMoney(remaining, c)}
+                      </td>
+                      <td className="whitespace-nowrap px-4 py-3 text-right">{fmtMoney(margin, c)}</td>
+                      <td className="whitespace-nowrap px-4 py-3 text-right text-amber-700">{fmtMoney(drawdownUtilized(d), c)}</td>
                       <td className="px-4 py-3">
                         {d.is_repaid ? (
-                          <span className="inline-flex items-center gap-1 rounded-full bg-emerald-100 px-2 py-0.5 text-xs font-semibold text-emerald-700">
+                          <span className="inline-flex items-center gap-1 whitespace-nowrap rounded-full bg-emerald-100 px-2 py-0.5 text-xs font-semibold text-emerald-700">
                             <CheckCircle2 className="h-3 w-3" /> Repaid
                           </span>
+                        ) : d.repaid_amount > 0 ? (
+                          <span className="inline-flex items-center gap-1 whitespace-nowrap rounded-full bg-sky-100 px-2 py-0.5 text-xs font-semibold text-sky-700">
+                            <CircleDollarSign className="h-3 w-3" /> Partially Repaid
+                          </span>
                         ) : (
-                          <span className="inline-flex items-center gap-1 rounded-full bg-amber-100 px-2 py-0.5 text-xs font-semibold text-amber-700">
+                          <span className="inline-flex items-center gap-1 whitespace-nowrap rounded-full bg-amber-100 px-2 py-0.5 text-xs font-semibold text-amber-700">
                             <CalendarClock className="h-3 w-3" /> Active
                           </span>
                         )}
                       </td>
-                      <td className="max-w-[200px] truncate px-4 py-3 text-slate-500" title={d.notes}>
-                        {d.notes || '—'}
-                      </td>
                       {canWrite && (
                         <td className="whitespace-nowrap px-4 py-3 text-right">
                           <div className="flex items-center justify-end gap-1">
+                            {d.is_repaid ? (
+                              <button
+                                type="button"
+                                disabled={busyId === d.id}
+                                onClick={() => void reopenDrawdown(d)}
+                                className="inline-flex items-center gap-1 rounded-md bg-slate-100 px-2.5 py-1 text-xs font-semibold text-slate-700 transition hover:bg-slate-200 disabled:opacity-50"
+                              >
+                                {busyId === d.id ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <RotateCcw className="h-3.5 w-3.5" />}
+                                Reopen
+                              </button>
+                            ) : (
+                              <button
+                                type="button"
+                                disabled={busyId === d.id}
+                                onClick={() => setDeductionTarget(d)}
+                                className="inline-flex items-center gap-1 rounded-md bg-emerald-50 px-2.5 py-1 text-xs font-semibold text-emerald-700 transition hover:bg-emerald-100 disabled:opacity-50"
+                              >
+                                <Banknote className="h-3.5 w-3.5" /> Record Deduction / Partial Repay
+                              </button>
+                            )}
                             <button
                               type="button"
-                              disabled={togglingId === d.id}
-                              onClick={() => void toggleRepaid(d)}
-                              className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-xs font-semibold transition disabled:opacity-50 ${
-                                d.is_repaid
-                                  ? 'bg-slate-100 text-slate-700 hover:bg-slate-200'
-                                  : 'bg-emerald-50 text-emerald-700 hover:bg-emerald-100'
-                              }`}
+                              className={btnDangerGhost}
+                              disabled={busyId === d.id}
+                              onClick={() => void deleteDrawdown(d)}
+                              title="Delete"
                             >
-                              {togglingId === d.id ? (
-                                <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                              ) : d.is_repaid ? (
-                                <RotateCcw className="h-3.5 w-3.5" />
-                              ) : (
-                                <Check className="h-3.5 w-3.5" />
-                              )}
-                              {d.is_repaid ? 'Reopen' : 'Mark Repaid'}
-                            </button>
-                            <button type="button" className={btnDangerGhost} onClick={() => void deleteDrawdown(d)} title="Delete">
                               <Trash2 className="h-4 w-4" />
                             </button>
                           </div>
@@ -2161,7 +2827,180 @@ function FacilitiesTab({
       {showAddFacility && (
         <AddFacilityModal companyId={companyId} onClose={() => setShowAddFacility(false)} reload={reload} notify={notify} />
       )}
+
+      {deductionTarget && (
+        <DeductionModal
+          drawdown={deductionTarget}
+          facility={facilityById.get(deductionTarget.facility_id) ?? null}
+          hasLinkedPayable={(linkedPayableCount.get(deductionTarget.id) ?? 0) > 0}
+          onClose={() => setDeductionTarget(null)}
+          reload={reload}
+          notify={notify}
+        />
+      )}
     </div>
+  );
+}
+
+function CalcCell({
+  label,
+  value,
+  auto = false,
+  strong = false,
+  danger = false,
+}: {
+  label: string;
+  value: string;
+  auto?: boolean;
+  strong?: boolean;
+  danger?: boolean;
+}) {
+  return (
+    <div>
+      <p className="flex items-center gap-1 text-[11px] font-semibold uppercase tracking-wide text-slate-500">
+        {label}
+        {auto && <span className="rounded bg-emerald-100 px-1 text-[9px] font-bold text-emerald-700">AUTO</span>}
+      </p>
+      <p className={`text-sm ${strong ? 'font-bold' : 'font-semibold'} ${danger ? 'text-red-600' : 'text-slate-800'}`}>{value}</p>
+    </div>
+  );
+}
+
+/* Partial repayment / deduction against a facility drawdown */
+function DeductionModal({
+  drawdown,
+  facility,
+  hasLinkedPayable,
+  onClose,
+  reload,
+  notify,
+}: {
+  drawdown: Drawdown;
+  facility: Facility | null;
+  hasLinkedPayable: boolean;
+  onClose: () => void;
+  reload: () => Promise<void>;
+  notify: Notify;
+}) {
+  const c = facility?.currency;
+  const remaining = drawdownRemaining(drawdown);
+  const [amount, setAmount] = useState('');
+  const [busy, setBusy] = useState(false);
+
+  const value = round2(num(amount));
+  const newRepaid = round2(Math.min(drawdown.repayment_amount, drawdown.repaid_amount + value));
+  const willClose = newRepaid >= drawdown.repayment_amount - 0.005;
+  const releaseNow = round2(
+    drawdownUtilized(drawdown) - drawdownUtilized({ ...drawdown, repaid_amount: newRepaid, is_repaid: willClose }),
+  );
+
+  const submit = async (e: FormEvent) => {
+    e.preventDefault();
+    if (value <= 0) {
+      notify('Deduction amount must be greater than zero.', 'error');
+      return;
+    }
+    if (value > remaining + 0.005) {
+      notify(`Deduction exceeds the remaining balance (${fmtMoney(remaining, c)}).`, 'error');
+      return;
+    }
+    setBusy(true);
+    const { error } = await supabase
+      .from('facility_drawdowns')
+      .update({ repaid_amount: newRepaid, is_repaid: willClose })
+      .eq('id', drawdown.id);
+    if (error) {
+      setBusy(false);
+      notify(`Could not record deduction: ${error.message}`, 'error');
+      return;
+    }
+    // Keep the linked unified-schedule row in step with the drawdown.
+    if (hasLinkedPayable) {
+      const { error: pErr } = await supabase
+        .from('payables')
+        .update({ paid_amount: newRepaid, status: computeStatus(drawdown.repayment_amount, newRepaid) })
+        .eq('drawdown_id', drawdown.id);
+      if (pErr) notify(`Deduction recorded, but the linked payment could not be updated: ${pErr.message}`, 'error');
+    }
+    setBusy(false);
+    await reload();
+    notify(
+      willClose
+        ? 'Drawdown fully repaid — principal released to the facility limit.'
+        : `Deduction recorded. ${fmtMoney(releaseNow, c)} of principal released to the facility limit.`,
+    );
+    onClose();
+  };
+
+  return (
+    <Modal title="Record Deduction / Partial Repay" icon={<Banknote className="h-5 w-5 text-emerald-600" />} onClose={onClose}>
+      <form onSubmit={submit} className="space-y-4">
+        <div className="rounded-lg bg-slate-50 p-3 text-sm">
+          <div className="flex justify-between">
+            <span className="text-slate-500">Lender</span>
+            <span className="font-semibold">{facility?.lender_name ?? '—'}</span>
+          </div>
+          <div className="mt-1 flex justify-between">
+            <span className="text-slate-500">Repayment Date</span>
+            <span>{fmtDate(drawdown.repayment_date)}</span>
+          </div>
+          <div className="mt-1 flex justify-between">
+            <span className="text-slate-500">Principal</span>
+            <span>{fmtMoney(drawdown.principal_amount, c)}</span>
+          </div>
+          <div className="mt-1 flex justify-between">
+            <span className="text-slate-500">Repayment Value</span>
+            <span>{fmtMoney(drawdown.repayment_amount, c)}</span>
+          </div>
+          <div className="mt-1 flex justify-between">
+            <span className="text-slate-500">Paid So Far</span>
+            <span>{fmtMoney(drawdown.repaid_amount, c)}</span>
+          </div>
+          <div className="mt-2 flex justify-between border-t border-slate-200 pt-2">
+            <span className="font-semibold text-slate-600">Remaining Balance</span>
+            <span className="font-bold text-slate-800">{fmtMoney(remaining, c)}</span>
+          </div>
+        </div>
+
+        <div>
+          <label className={labelCls}>Deduction Amount{c ? ` (${c})` : ''}</label>
+          <div className="flex gap-2">
+            <input
+              type="number"
+              min="0.01"
+              step="0.01"
+              max={remaining}
+              className={inputCls}
+              value={amount}
+              onChange={(e) => setAmount(e.target.value)}
+              placeholder="0.00"
+              required
+              autoFocus
+            />
+            <button type="button" className={btnSecondary} onClick={() => setAmount(String(remaining))}>
+              Full
+            </button>
+          </div>
+          {value > 0 && value <= remaining + 0.005 && (
+            <p className="mt-1 text-xs text-slate-500">
+              After this deduction: remaining {fmtMoney(round2(drawdown.repayment_amount - newRepaid), c)} · principal released{' '}
+              {fmtMoney(releaseNow, c)}
+              {willClose && ' · drawdown will be closed as Repaid'}
+            </p>
+          )}
+        </div>
+
+        <div className="flex justify-end gap-2">
+          <button type="button" className={btnSecondary} onClick={onClose}>
+            Cancel
+          </button>
+          <button type="submit" className={btnPrimary} disabled={busy}>
+            {busy ? <Loader2 className="h-4 w-4 animate-spin" /> : <Check className="h-4 w-4" />}
+            Record Deduction
+          </button>
+        </div>
+      </form>
+    </Modal>
   );
 }
 
