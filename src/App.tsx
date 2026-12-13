@@ -25,11 +25,15 @@ import {
   EyeOff,
   ChevronDown,
   CircleDollarSign,
+  FileSpreadsheet,
+  FileText,
   Filter,
+  FilterX,
   Landmark,
   Lightbulb,
   Loader2,
   LogOut,
+  Pencil,
   Plus,
   RefreshCw,
   RotateCcw,
@@ -935,6 +939,7 @@ function Dashboard({
 
             {tab === 'payables' ? (
               <PayablesTab
+                companyName={currentCompany?.name ?? 'Company'}
                 companyId={companyId}
                 userId={userId}
                 canWrite={canWrite}
@@ -948,6 +953,7 @@ function Dashboard({
               />
             ) : (
               <FacilitiesTab
+                companyName={currentCompany?.name ?? 'Company'}
                 companyId={companyId}
                 userId={userId}
                 canWrite={canWrite}
@@ -1079,6 +1085,246 @@ function KpiBar({
           {surplus ? 'Surplus — obligations covered' : 'Shortfall — obligations exceed available credit'}
         </p>
       </div>
+    </div>
+  );
+}
+
+/* ------------------------------------------------------------------ */
+/* Export (CSV / PDF) & column-filter helpers — pure browser APIs      */
+/* ------------------------------------------------------------------ */
+
+type Cell = string | number;
+
+const fileSlug = (s: string): string =>
+  s
+    .trim()
+    .replace(/[\\/:*?"<>|]+/g, '')
+    .replace(/\s+/g, '_') || 'Company';
+
+const csvEscape = (v: Cell): string => {
+  const t = typeof v === 'number' ? String(round2(v)) : v;
+  return /[",\r\n]/.test(t) ? `"${t.replace(/"/g, '""')}"` : t;
+};
+
+/** Downloads rows as a UTF-8 (BOM) CSV that opens cleanly in Excel, including Arabic text. */
+function exportCSV(filename: string, headers: string[], rows: Cell[][]): void {
+  const lines = [headers, ...rows].map((r) => r.map(csvEscape).join(','));
+  const blob = new Blob(['' + lines.join('\r\n')], { type: 'text/csv;charset=utf-8;' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+const htmlEscape = (v: Cell): string =>
+  String(v).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+
+/** Opens a landscape, print-formatted report window and triggers window.print() (Save as PDF). Returns false if blocked. */
+function exportPDF(opts: {
+  title: string;
+  company: string;
+  filters: string[];
+  headers: string[];
+  rows: Cell[][];
+  numericCols: number[];
+  totals: [string, string][];
+}): boolean {
+  const w = window.open('', '_blank');
+  if (!w) return false;
+  const num = new Set(opts.numericCols);
+  const fmtCell = (v: Cell) => (typeof v === 'number' ? moneyFmt.format(v) : v);
+  const thead = opts.headers.map((h, i) => `<th class="${num.has(i) ? 'n' : ''}">${htmlEscape(h)}</th>`).join('');
+  const tbody =
+    opts.rows.length === 0
+      ? `<tr><td colspan="${opts.headers.length}" class="empty">No rows match the current filters.</td></tr>`
+      : opts.rows
+          .map((r) => `<tr>${r.map((c, i) => `<td class="${num.has(i) ? 'n' : ''}">${htmlEscape(fmtCell(c))}</td>`).join('')}</tr>`)
+          .join('');
+  const totals = opts.totals.map(([k, v]) => `<div class="tot"><span>${htmlEscape(k)}</span><strong>${htmlEscape(v)}</strong></div>`).join('');
+  const exported = new Date().toLocaleString('en-GB', { dateStyle: 'medium', timeStyle: 'short' });
+  w.document.open();
+  w.document.write(`<!DOCTYPE html><html lang="en"><head><meta charset="utf-8" />
+<title>${htmlEscape(opts.company)} — ${htmlEscape(opts.title)}</title>
+<style>
+  @page { size: A4 landscape; margin: 12mm; }
+  * { box-sizing: border-box; }
+  body { font-family: "Segoe UI", Tahoma, Arial, sans-serif; color: #0f172a; margin: 0; padding: 16px; font-size: 11px; }
+  header { display: flex; justify-content: space-between; align-items: flex-end; border-bottom: 3px solid #059669; padding-bottom: 8px; margin-bottom: 10px; }
+  h1 { font-size: 18px; margin: 0; }
+  h2 { font-size: 13px; margin: 2px 0 0; color: #475569; font-weight: 600; }
+  .meta { text-align: right; color: #475569; }
+  .filters { background: #f1f5f9; border-radius: 6px; padding: 6px 10px; margin-bottom: 10px; color: #334155; }
+  table { width: 100%; border-collapse: collapse; }
+  th { background: #0f172a; color: #fff; text-align: left; padding: 6px; font-size: 10px; text-transform: uppercase; letter-spacing: .03em; }
+  td { padding: 5px 6px; border-bottom: 1px solid #e2e8f0; vertical-align: top; unicode-bidi: plaintext; }
+  tr:nth-child(even) td { background: #f8fafc; }
+  .n { text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; }
+  .empty { text-align: center; color: #94a3b8; padding: 20px; }
+  .totals { margin-top: 12px; display: flex; flex-wrap: wrap; gap: 8px; justify-content: flex-end; }
+  .tot { border: 1px solid #cbd5e1; border-radius: 6px; padding: 6px 10px; min-width: 180px; display: flex; justify-content: space-between; gap: 12px; }
+  footer { margin-top: 18px; border-top: 1px solid #e2e8f0; padding-top: 6px; display: flex; justify-content: space-between; color: #64748b; font-size: 10px; }
+  thead { display: table-header-group; }
+  tr { page-break-inside: avoid; }
+  @media print { body { padding: 0; } th { -webkit-print-color-adjust: exact; print-color-adjust: exact; } tr:nth-child(even) td, .filters { -webkit-print-color-adjust: exact; print-color-adjust: exact; } }
+</style></head><body>
+<header><div><h1>${htmlEscape(opts.company)}</h1><h2>${htmlEscape(opts.title)}</h2></div>
+<div class="meta">Salaba Treasury &amp; Payments Tracker<br/>Exported: ${htmlEscape(exported)}<br/>Rows: ${opts.rows.length}</div></header>
+<div class="filters"><strong>Active filters:</strong> ${opts.filters.length ? opts.filters.map(htmlEscape).join(' · ') : 'None (all rows)'}</div>
+<table><thead><tr>${thead}</tr></thead><tbody>${tbody}</tbody></table>
+<div class="totals">${totals}</div>
+<footer><span>Salaba Treasury &amp; Payments Tracker</span><span>Developed by Ahmed Khalifa</span></footer>
+<script>window.addEventListener('load', function () { setTimeout(function () { window.focus(); window.print(); }, 300); });</script>
+</body></html>`);
+  w.document.close();
+  return true;
+}
+
+/** Sums amounts per currency → "1,000.00 SAR · 200.00 USD". */
+const sumByCurrency = (items: { amount: number; currency: string }[]): string => {
+  const m = new Map<string, number>();
+  for (const it of items) m.set(it.currency, (m.get(it.currency) ?? 0) + it.amount);
+  if (m.size === 0) return '0.00';
+  return [...m.entries()].map(([c, v]) => fmtMoney(v, c)).join(' · ');
+};
+
+const countdownText = (dueDate: string, status: PayableStatus): string => {
+  if (status === 'Paid') return 'Settled';
+  const d = daysBetween(todayISO(), dueDate);
+  if (d < 0) return `Overdue ${Math.abs(d)}d`;
+  if (d === 0) return 'Due Today';
+  return `${d}d left`;
+};
+
+const filterCls =
+  'w-full min-w-0 rounded-md border border-slate-200 bg-white px-2 py-1.5 text-base font-normal normal-case tracking-normal text-slate-700 outline-none focus:border-emerald-500 focus:ring-1 focus:ring-emerald-500/30 md:py-1 md:text-xs';
+
+function ExportButtons({ onExcel, onPdf, count }: { onExcel: () => void; onPdf: () => void; count: number }) {
+  return (
+    <div className="flex gap-2">
+      <button
+        type="button"
+        onClick={onExcel}
+        className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2.5 text-xs font-semibold text-emerald-700 transition hover:bg-emerald-100 sm:flex-none sm:py-1.5"
+        title={`Export ${count} filtered row(s) to Excel (CSV)`}
+      >
+        <FileSpreadsheet className="h-4 w-4" /> Export Excel
+      </button>
+      <button
+        type="button"
+        onClick={onPdf}
+        className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-lg border border-rose-200 bg-rose-50 px-3 py-2.5 text-xs font-semibold text-rose-700 transition hover:bg-rose-100 sm:flex-none sm:py-1.5"
+        title={`Export ${count} filtered row(s) to PDF`}
+      >
+        <FileText className="h-4 w-4" /> Export PDF
+      </button>
+    </div>
+  );
+}
+
+function ClearFiltersButton({ onClick }: { onClick: () => void }) {
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      className="inline-flex items-center justify-center gap-1.5 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2.5 text-xs font-semibold text-amber-800 transition hover:bg-amber-100 sm:py-1.5"
+    >
+      <FilterX className="h-4 w-4" /> Clear All Filters
+    </button>
+  );
+}
+
+/** Column filter definition: rendered in the desktop filter row and in the mobile filter panel. */
+interface ColFilter {
+  label: string;
+  node: ReactNode;
+}
+
+/** Mobile (md:hidden) collapsible panel that renders the same column filters as the desktop filter row. */
+function MobileFilterPanel({ filters, activeCount }: { filters: (ColFilter | null)[]; activeCount: number }) {
+  const [open, setOpen] = useState(false);
+  return (
+    <div className="border-b border-slate-200 px-4 py-3 md:hidden">
+      <button
+        type="button"
+        onClick={() => setOpen((v) => !v)}
+        className="flex w-full items-center justify-between rounded-lg bg-slate-50 px-3 py-2.5 text-sm font-semibold text-slate-700"
+      >
+        <span className="flex items-center gap-2">
+          <Filter className="h-4 w-4" /> Column Filters
+          {activeCount > 0 && <span className="rounded-full bg-emerald-600 px-2 py-0.5 text-xs text-white">{activeCount}</span>}
+        </span>
+        <ChevronDown className={`h-4 w-4 transition ${open ? 'rotate-180' : ''}`} />
+      </button>
+      {open && (
+        <div className="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-2">
+          {filters
+            .filter((f): f is ColFilter => f !== null)
+            .map((f) => (
+              <div key={f.label}>
+                <p className={labelCls}>{f.label}</p>
+                {f.node}
+              </div>
+            ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
+/** Desktop filter row rendered directly beneath a table's <thead> header row. */
+function FilterRow({ filters }: { filters: (ColFilter | null)[] }) {
+  return (
+    <tr className="bg-slate-50/80">
+      {filters.map((f, i) => (
+        <th key={i} className="px-2 pb-2 pt-0 align-top font-normal">
+          {f ? f.node : null}
+        </th>
+      ))}
+    </tr>
+  );
+}
+
+function RangeInputs({
+  type,
+  from,
+  to,
+  onFrom,
+  onTo,
+  fromPlaceholder = 'Min',
+  toPlaceholder = 'Max',
+}: {
+  type: 'date' | 'number';
+  from: string;
+  to: string;
+  onFrom: (v: string) => void;
+  onTo: (v: string) => void;
+  fromPlaceholder?: string;
+  toPlaceholder?: string;
+}) {
+  return (
+    <div className="flex flex-col gap-1">
+      <input
+        type={type}
+        className={filterCls}
+        value={from}
+        onChange={(e) => onFrom(e.target.value)}
+        placeholder={fromPlaceholder}
+        title={type === 'date' ? 'From' : fromPlaceholder}
+        step={type === 'number' ? 'any' : undefined}
+      />
+      <input
+        type={type}
+        className={filterCls}
+        value={to}
+        onChange={(e) => onTo(e.target.value)}
+        placeholder={toPlaceholder}
+        title={type === 'date' ? 'To' : toPlaceholder}
+        step={type === 'number' ? 'any' : undefined}
+      />
     </div>
   );
 }
@@ -1423,6 +1669,7 @@ function InsightsPanel(props: {
 /* ------------------------------------------------------------------ */
 
 function PayablesTab({
+  companyName,
   companyId,
   userId,
   canWrite,
@@ -1444,6 +1691,7 @@ function PayablesTab({
   drawdowns: Drawdown[];
   reload: () => Promise<void>;
   notify: Notify;
+  companyName: string;
 }) {
   const [payeeId, setPayeeId] = useState('');
   const [categoryId, setCategoryId] = useState('');
@@ -1461,6 +1709,22 @@ function PayablesTab({
   const [syncing, setSyncing] = useState(false);
   const [showCategories, setShowCategories] = useState(false);
   const [payTarget, setPayTarget] = useState<Payable | null>(null);
+  const [editTarget, setEditTarget] = useState<Payable | null>(null);
+
+  // Per-column filters
+  const emptyPf = {
+    from: '',
+    to: '',
+    month: '',
+    state: 'all' as 'all' | 'overdue' | 'due7' | PayableStatus,
+    party: '',
+    category: '',
+    statement: '',
+    min: '',
+    max: '',
+  };
+  const [pf, setPf] = useState(emptyPf);
+  const setPfKey = <K extends keyof typeof emptyPf>(k: K, v: (typeof emptyPf)[K]) => setPf((prev) => ({ ...prev, [k]: v }));
 
   // Reset selections when the company changes.
   useEffect(() => {
@@ -1517,11 +1781,31 @@ function PayablesTab({
     }
   };
 
+  const today = todayISO();
   const visible = useMemo(() => {
     const q = search.trim().toLowerCase();
     return payables
       .filter((p) => (hidePaid ? p.status !== 'Paid' : true))
       .filter((p) => (typeFilter === 'all' ? true : typeFilter === 'bank' ? p.is_bank_repayment : !p.is_bank_repayment))
+      .filter((p) => {
+        // Column filters
+        if (pf.from && p.due_date < pf.from) return false;
+        if (pf.to && p.due_date > pf.to) return false;
+        if (pf.month && p.due_date.slice(0, 7) !== pf.month) return false;
+        if (pf.state !== 'all') {
+          const days = daysBetween(today, p.due_date);
+          if (pf.state === 'overdue' && !(p.status !== 'Paid' && days < 0)) return false;
+          if (pf.state === 'due7' && !(p.status !== 'Paid' && days >= 0 && days <= 7)) return false;
+          if ((pf.state === 'Unpaid' || pf.state === 'Partial' || pf.state === 'Paid') && p.status !== pf.state) return false;
+        }
+        if (pf.party && !partyName(p).toLowerCase().includes(pf.party.trim().toLowerCase())) return false;
+        if (pf.category === '__none' && p.category_id) return false;
+        if (pf.category && pf.category !== '__none' && p.category_id !== pf.category) return false;
+        if (pf.statement && !p.description.toLowerCase().includes(pf.statement.trim().toLowerCase())) return false;
+        if (pf.min !== '' && p.total_amount < num(pf.min)) return false;
+        if (pf.max !== '' && p.total_amount > num(pf.max)) return false;
+        return true;
+      })
       .filter((p) => {
         if (!q) return true;
         const hay = [
@@ -1539,7 +1823,141 @@ function PayablesTab({
         return hay.includes(q);
       })
       .sort((a, b) => (a.due_date === b.due_date ? a.id.localeCompare(b.id) : a.due_date < b.due_date ? -1 : 1));
-  }, [payables, hidePaid, typeFilter, search, partyName, categoryName]);
+  }, [payables, hidePaid, typeFilter, search, partyName, categoryName, pf, today]);
+
+  const activePf = useMemo(() => {
+    const out: string[] = [];
+    if (search.trim()) out.push(`Search: "${search.trim()}"`);
+    if (hidePaid) out.push('Hide paid items');
+    if (pf.from || pf.to) out.push(`Due ${pf.from ? fmtDate(pf.from) : '…'} → ${pf.to ? fmtDate(pf.to) : '…'}`);
+    if (pf.month) out.push(`Month: ${pf.month}`);
+    if (pf.state !== 'all')
+      out.push(`Status: ${pf.state === 'overdue' ? 'Overdue' : pf.state === 'due7' ? 'Due ≤ 7 days' : pf.state}`);
+    if (typeFilter !== 'all') out.push(`Type: ${typeFilter === 'bank' ? 'Bank Financing' : 'Operational'}`);
+    if (pf.party.trim()) out.push(`Payee/Lender: "${pf.party.trim()}"`);
+    if (pf.category) out.push(`Category: ${pf.category === '__none' ? 'None' : categoryName.get(pf.category) ?? ''}`);
+    if (pf.statement.trim()) out.push(`Statement: "${pf.statement.trim()}"`);
+    if (pf.min !== '' || pf.max !== '') out.push(`Amount ${pf.min || '…'} – ${pf.max || '…'}`);
+    return out;
+  }, [pf, typeFilter, search, hidePaid, categoryName]);
+
+  const columnFilterCount =
+    [pf.from, pf.to, pf.month, pf.party.trim(), pf.category, pf.statement.trim(), pf.min, pf.max].filter(Boolean).length +
+    (pf.state !== 'all' ? 1 : 0) +
+    (typeFilter !== 'all' ? 1 : 0);
+  const anyFilter = columnFilterCount > 0 || search.trim() !== '';
+  const clearAll = () => {
+    setPf(emptyPf);
+    setTypeFilter('all');
+    setSearch('');
+  };
+
+  const payColFilters: (ColFilter | null)[] = [
+    {
+      label: 'Due Date (range / month)',
+      node: (
+        <div className="flex flex-col gap-1">
+          <RangeInputs type="date" from={pf.from} to={pf.to} onFrom={(v) => setPfKey('from', v)} onTo={(v) => setPfKey('to', v)} />
+          <input type="month" className={filterCls} value={pf.month} onChange={(e) => setPfKey('month', e.target.value)} title="Month" />
+        </div>
+      ),
+    },
+    {
+      label: 'Status / Countdown',
+      node: (
+        <select
+          className={filterCls}
+          value={pf.state}
+          onChange={(e) => {
+            const v = e.target.value as typeof pf.state;
+            setPfKey('state', v);
+            if (v === 'Paid') setHidePaid(false);
+          }}
+        >
+          <option value="all">All</option>
+          <option value="overdue">Overdue</option>
+          <option value="due7">Due ≤ 7 days</option>
+          <option value="Unpaid">Unpaid</option>
+          <option value="Partial">Partial</option>
+          <option value="Paid">Paid</option>
+        </select>
+      ),
+    },
+    {
+      label: 'Type',
+      node: (
+        <select className={filterCls} value={typeFilter} onChange={(e) => setTypeFilter(e.target.value as 'all' | 'operational' | 'bank')}>
+          <option value="all">All</option>
+          <option value="operational">Operational</option>
+          <option value="bank">Bank Financing</option>
+        </select>
+      ),
+    },
+    {
+      label: 'Payee / Lender',
+      node: <input className={filterCls} value={pf.party} onChange={(e) => setPfKey('party', e.target.value)} placeholder="Filter…" />,
+    },
+    {
+      label: 'Category',
+      node: (
+        <select className={filterCls} value={pf.category} onChange={(e) => setPfKey('category', e.target.value)}>
+          <option value="">All</option>
+          <option value="__none">— None —</option>
+          {categories.map((c) => (
+            <option key={c.id} value={c.id}>
+              {c.name}
+            </option>
+          ))}
+        </select>
+      ),
+    },
+    {
+      label: 'Statement',
+      node: <input className={filterCls} value={pf.statement} onChange={(e) => setPfKey('statement', e.target.value)} placeholder="Filter…" />,
+    },
+    {
+      label: 'Total Amount (min / max)',
+      node: <RangeInputs type="number" from={pf.min} to={pf.max} onFrom={(v) => setPfKey('min', v)} onTo={(v) => setPfKey('max', v)} />,
+    },
+    null,
+    null,
+    null,
+  ];
+
+  const exportRows = (): Cell[][] =>
+    visible.map((p) => [
+      p.due_date,
+      countdownText(p.due_date, p.status),
+      p.is_bank_repayment ? 'Bank Financing' : 'Operational Payable',
+      partyName(p),
+      categoryName.get(p.category_id ?? '') ?? '',
+      p.description,
+      p.currency,
+      round2(p.total_amount),
+      round2(p.paid_amount),
+      round2(Math.max(0, p.total_amount - p.paid_amount)),
+      p.status,
+    ]);
+  const exportHeaders = ['Due Date', 'Countdown', 'Type', 'Payee / Lender', 'Category', 'Statement', 'Currency', 'Total', 'Paid', 'Outstanding', 'Status'];
+  const onExcel = () => exportCSV(`Salaba_${fileSlug(companyName)}_Payments_${todayISO()}.csv`, exportHeaders, exportRows());
+  const onPdf = () => {
+    const ok = exportPDF({
+      title: 'All Payments & Bank Repayments',
+      company: companyName,
+      filters: activePf,
+      headers: exportHeaders,
+      rows: exportRows(),
+      numericCols: [7, 8, 9],
+      totals: [
+        ['Items', String(visible.length)],
+        ['Total', sumByCurrency(visible.map((p) => ({ amount: p.total_amount, currency: p.currency })))],
+        ['Paid', sumByCurrency(visible.map((p) => ({ amount: p.paid_amount, currency: p.currency })))],
+        ['Outstanding', sumByCurrency(visible.map((p) => ({ amount: Math.max(0, p.total_amount - p.paid_amount), currency: p.currency })))],
+        ['Outstanding (SAR equiv.)', fmtMoney(visible.reduce((s2, p) => s2 + toSAR(Math.max(0, p.total_amount - p.paid_amount), p.currency), 0), 'SAR')],
+      ],
+    });
+    if (!ok) notify('Pop-up blocked. Please allow pop-ups for this site to export PDF.', 'error');
+  };
 
   const addPayee = async (name: string): Promise<string | null> => {
     const trimmed = name.trim();
@@ -1740,11 +2158,8 @@ function PayablesTab({
                 Sync {unsyncedDrawdowns.length} bank repayment{unsyncedDrawdowns.length === 1 ? '' : 's'}
               </button>
             )}
-            <select className={`${inputCls} sm:w-48`} value={typeFilter} onChange={(e) => setTypeFilter(e.target.value as 'all' | 'operational' | 'bank')}>
-              <option value="all">All obligations</option>
-              <option value="operational">Operational payables</option>
-              <option value="bank">Bank financing</option>
-            </select>
+            {anyFilter && <ClearFiltersButton onClick={clearAll} />}
+            <ExportButtons onExcel={onExcel} onPdf={onPdf} count={visible.length} />
             <div className="relative w-full sm:w-64">
               <Search className="pointer-events-none absolute left-2.5 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
               <input className={`${inputCls} pl-8`} placeholder="Search payee, category, description…" value={search} onChange={(e) => setSearch(e.target.value)} />
@@ -1755,6 +2170,7 @@ function PayablesTab({
             </label>
           </div>
         </div>
+        <MobileFilterPanel filters={payColFilters} activeCount={columnFilterCount} />
         <div className="hidden overflow-x-auto md:block">
           <table className="min-w-full divide-y divide-slate-200 text-sm">
             <thead className="bg-slate-50 text-left text-xs font-semibold uppercase tracking-wide text-slate-500">
@@ -1771,6 +2187,7 @@ function PayablesTab({
                 <th className="px-4 py-3">Status</th>
                 {canWrite && <th className="px-4 py-3 text-right">Actions</th>}
               </tr>
+              <FilterRow filters={canWrite ? [...payColFilters, null] : payColFilters} />
             </thead>
             <tbody className="divide-y divide-slate-100">
               {visible.length === 0 ? (
@@ -1815,6 +2232,14 @@ function PayablesTab({
                                 <Banknote className="h-3.5 w-3.5" /> Pay
                               </button>
                             )}
+                            <button
+                              type="button"
+                              className="inline-flex items-center justify-center rounded-md p-2 text-slate-400 transition hover:bg-sky-50 hover:text-sky-600 sm:p-1.5"
+                              onClick={() => setEditTarget(p)}
+                              title="Edit"
+                            >
+                              <Pencil className="h-4 w-4" />
+                            </button>
                             <button
                               type="button"
                               className={btnDangerGhost}
@@ -1885,6 +2310,9 @@ function PayablesTab({
                           <Banknote className="h-4 w-4" /> Pay
                         </button>
                       )}
+                      <button type="button" className={`${btnSecondary} min-h-[44px] flex-1`} onClick={() => setEditTarget(p)}>
+                        <Pencil className="h-4 w-4" /> Edit
+                      </button>
                       <button
                         type="button"
                         className={`${btnSecondary} min-h-[44px] flex-1 text-red-600 hover:bg-red-50`}
@@ -1913,6 +2341,18 @@ function PayablesTab({
           onDeleted={(id) => {
             if (categoryId === id) setCategoryId('');
           }}
+          reload={reload}
+          notify={notify}
+        />
+      )}
+
+      {editTarget && (
+        <EditPayableModal
+          payable={editTarget}
+          payees={payees}
+          categories={categories}
+          partyLabel={partyName(editTarget)}
+          onClose={() => setEditTarget(null)}
           reload={reload}
           notify={notify}
         />
@@ -2168,6 +2608,186 @@ function CategoryModal({
   );
 }
 
+/* Edit an existing payable */
+function EditPayableModal({
+  payable,
+  payees,
+  categories,
+  partyLabel,
+  onClose,
+  reload,
+  notify,
+}: {
+  payable: Payable;
+  payees: NamedItem[];
+  categories: NamedItem[];
+  partyLabel: string;
+  onClose: () => void;
+  reload: () => Promise<void>;
+  notify: Notify;
+}) {
+  const bank = payable.is_bank_repayment || !!payable.drawdown_id;
+  const [payeeId, setPayeeId] = useState(payable.payee_id ?? '');
+  const [categoryId, setCategoryId] = useState(payable.category_id ?? '');
+  const [dueDate, setDueDate] = useState(payable.due_date);
+  const [total, setTotal] = useState(String(payable.total_amount));
+  const [currency, setCurrency] = useState<Currency>(payable.currency);
+  const [description, setDescription] = useState(payable.description);
+  const [isRecurring, setIsRecurring] = useState(payable.is_recurring);
+  const [interval, setIntervalValue] = useState<RecurringInterval>(payable.recurring_interval ?? 'Monthly');
+  const [busy, setBusy] = useState(false);
+
+  const save = async (e: FormEvent) => {
+    e.preventDefault();
+    const t = round2(num(total));
+    if (!bank) {
+      if (!payeeId) {
+        notify('Please select a payee.', 'error');
+        return;
+      }
+      if (!dueDate) {
+        notify('Please choose a due date.', 'error');
+        return;
+      }
+      if (t <= 0) {
+        notify('Amount must be greater than zero.', 'error');
+        return;
+      }
+      if (t < payable.paid_amount - 0.005) {
+        notify(`Total cannot be less than the amount already paid (${fmtMoney(payable.paid_amount, payable.currency)}).`, 'error');
+        return;
+      }
+    }
+    const update: Row = bank
+      ? { category_id: categoryId || null, description: description.trim() }
+      : {
+          payee_id: payeeId,
+          category_id: categoryId || null,
+          due_date: dueDate,
+          total_amount: t,
+          currency,
+          description: description.trim(),
+          is_recurring: isRecurring,
+          recurring_interval: isRecurring ? interval : null,
+          status: computeStatus(t, payable.paid_amount),
+        };
+    setBusy(true);
+    const { error } = await supabase.from('payables').update(update).eq('id', payable.id);
+    setBusy(false);
+    if (error) {
+      notify(`Could not update payable: ${error.message}`, 'error');
+      return;
+    }
+    await reload();
+    notify('Payable updated.');
+    onClose();
+  };
+
+  return (
+    <Modal title="Edit Payable" icon={<Pencil className="h-5 w-5 text-sky-600" />} onClose={onClose}>
+      <form onSubmit={save} className="space-y-4">
+        <div className="flex items-center justify-between gap-2">
+          <TypeBadge bank={bank} />
+          <StatusBadge status={payable.status} />
+        </div>
+        {bank && (
+          <p className="flex items-start gap-2 rounded-lg bg-indigo-50 px-3 py-2 text-xs text-indigo-700">
+            <Landmark className="mt-0.5 h-4 w-4 shrink-0" />
+            Lender, due date, amount and currency of a bank repayment are synced from its facility drawdown. Edit the drawdown to change them.
+          </p>
+        )}
+        <div>
+          <label className={labelCls}>{bank ? 'Lender' : 'Payee'}</label>
+          {bank ? (
+            <input className={inputCls} value={partyLabel} disabled />
+          ) : (
+            <select className={inputCls} value={payeeId} onChange={(e) => setPayeeId(e.target.value)} required>
+              <option value="">— Select payee —</option>
+              {payees.map((p) => (
+                <option key={p.id} value={p.id}>
+                  {p.name}
+                </option>
+              ))}
+            </select>
+          )}
+        </div>
+        <div>
+          <label className={labelCls}>Category</label>
+          <select className={inputCls} value={categoryId} onChange={(e) => setCategoryId(e.target.value)}>
+            <option value="">— None —</option>
+            {categories.map((c) => (
+              <option key={c.id} value={c.id}>
+                {c.name}
+              </option>
+            ))}
+          </select>
+        </div>
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+          <div>
+            <label className={labelCls}>Due Date</label>
+            <input type="date" className={inputCls} value={dueDate} onChange={(e) => setDueDate(e.target.value)} disabled={bank} required />
+          </div>
+          <div>
+            <label className={labelCls}>Total Amount</label>
+            <div className="flex gap-2">
+              <input
+                type="number"
+                min="0"
+                step="0.01"
+                className={inputCls}
+                value={total}
+                onChange={(e) => setTotal(e.target.value)}
+                disabled={bank}
+                required
+              />
+              <select className={`${inputCls} w-24 shrink-0`} value={currency} onChange={(e) => setCurrency(e.target.value as Currency)} disabled={bank}>
+                {CURRENCIES.map((c) => (
+                  <option key={c} value={c}>
+                    {c}
+                  </option>
+                ))}
+              </select>
+            </div>
+          </div>
+        </div>
+        {payable.paid_amount > 0 && (
+          <p className="text-xs text-slate-500">Already paid: {fmtMoney(payable.paid_amount, payable.currency)}</p>
+        )}
+        <div>
+          <label className={labelCls}>Description / Statement</label>
+          <input className={inputCls} value={description} onChange={(e) => setDescription(e.target.value)} />
+        </div>
+        {!bank && (
+          <div className="flex flex-wrap items-center gap-3">
+            <label className="flex min-h-[40px] cursor-pointer items-center gap-2 text-sm font-medium text-slate-700">
+              <input type="checkbox" className="h-5 w-5 accent-emerald-600 sm:h-4 sm:w-4" checked={isRecurring} onChange={(e) => setIsRecurring(e.target.checked)} />
+              Recurring
+            </label>
+            {isRecurring && (
+              <select className={`${inputCls} sm:w-40`} value={interval} onChange={(e) => setIntervalValue(e.target.value as RecurringInterval)}>
+                {INTERVALS.map((i) => (
+                  <option key={i} value={i}>
+                    {i}
+                  </option>
+                ))}
+              </select>
+            )}
+          </div>
+        )}
+        <div className="flex flex-col-reverse gap-2 sm:flex-row sm:justify-end [&>button]:w-full sm:[&>button]:w-auto">
+          <button type="button" className={btnSecondary} onClick={onClose}>
+            Cancel
+          </button>
+          <button type="submit" className={btnPrimary} disabled={busy}>
+            {busy ? <Loader2 className="h-4 w-4 animate-spin" /> : <Check className="h-4 w-4" />}
+            Save Changes
+          </button>
+        </div>
+      </form>
+    </Modal>
+  );
+}
+
 /* Lump-sum payment confirmation (auto-generates the next recurring payable and syncs bank drawdowns) */
 function PaymentModal({
   payable,
@@ -2319,6 +2939,7 @@ function PaymentModal({
 /* ------------------------------------------------------------------ */
 
 function FacilitiesTab({
+  companyName,
   companyId,
   userId,
   canWrite,
@@ -2340,10 +2961,33 @@ function FacilitiesTab({
   utilizedByFacility: Map<string, number>;
   reload: () => Promise<void>;
   notify: Notify;
+  companyName: string;
 }) {
-  const [selectedFacility, setSelectedFacility] = useState<string | null>(null);
+  // Drawdown column filters (the lender filter doubles as the "click a lender row" filter)
+  const emptyDf = {
+    lender: '',
+    grantFrom: '',
+    grantTo: '',
+    repFrom: '',
+    repTo: '',
+    status: 'all' as 'all' | 'active' | 'repaid',
+    min: '',
+    max: '',
+  };
+  const [df, setDf] = useState(emptyDf);
+  const setDfKey = <K extends keyof typeof emptyDf>(k: K, v: (typeof emptyDf)[K]) => setDf((prev) => ({ ...prev, [k]: v }));
+  const selectedFacility = df.lender || null;
+  const setSelectedFacility = (id: string | null) => setDf((prev) => ({ ...prev, lender: id ?? '' }));
+
+  // Facility summary column filters
+  const emptyFf = { name: '', currency: '', minAvail: '' };
+  const [ff, setFf] = useState(emptyFf);
+  const setFfKey = <K extends keyof typeof emptyFf>(k: K, v: (typeof emptyFf)[K]) => setFf((prev) => ({ ...prev, [k]: v }));
+
   const [showAddFacility, setShowAddFacility] = useState(false);
   const [deductionTarget, setDeductionTarget] = useState<Drawdown | null>(null);
+  const [editFacility, setEditFacility] = useState<Facility | null>(null);
+  const [editDrawdown, setEditDrawdown] = useState<Drawdown | null>(null);
 
   // Drawdown form
   const [facilityId, setFacilityId] = useState('');
@@ -2359,8 +3003,10 @@ function FacilitiesTab({
   const [busyId, setBusyId] = useState<string | null>(null);
 
   useEffect(() => {
-    setSelectedFacility(null);
+    setDf(emptyDf);
+    setFf(emptyFf);
     setFacilityId('');
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [companyId]);
 
   const facilityById = useMemo(() => new Map(facilities.map((f) => [f.id, f])), [facilities]);
@@ -2394,10 +3040,217 @@ function FacilitiesTab({
   const visibleDrawdowns = useMemo(
     () =>
       drawdowns
-        .filter((d) => (selectedFacility ? d.facility_id === selectedFacility : true))
+        .filter((d) => (df.lender ? d.facility_id === df.lender : true))
+        .filter((d) => {
+          if (df.grantFrom && d.grant_date < df.grantFrom) return false;
+          if (df.grantTo && d.grant_date > df.grantTo) return false;
+          if (df.repFrom && d.repayment_date < df.repFrom) return false;
+          if (df.repTo && d.repayment_date > df.repTo) return false;
+          if (df.status === 'active' && d.is_repaid) return false;
+          if (df.status === 'repaid' && !d.is_repaid) return false;
+          if (df.min !== '' && d.principal_amount < num(df.min)) return false;
+          if (df.max !== '' && d.principal_amount > num(df.max)) return false;
+          return true;
+        })
         .sort((a, b) => (a.repayment_date < b.repayment_date ? -1 : a.repayment_date > b.repayment_date ? 1 : 0)),
-    [drawdowns, selectedFacility],
+    [drawdowns, df],
   );
+
+  const visibleFacilities = useMemo(
+    () =>
+      facilities.filter((f) => {
+        if (ff.name.trim() && !f.lender_name.toLowerCase().includes(ff.name.trim().toLowerCase())) return false;
+        if (ff.currency && f.currency !== ff.currency) return false;
+        if (ff.minAvail !== '' && f.total_limit - (utilizedByFacility.get(f.id) ?? 0) < num(ff.minAvail)) return false;
+        return true;
+      }),
+    [facilities, ff, utilizedByFacility],
+  );
+
+  /* ---- Facility summary: filters & export ---- */
+  const ffCount = [ff.name.trim(), ff.currency, ff.minAvail].filter(Boolean).length;
+  const ffSummary = [
+    ...(ff.name.trim() ? [`Lender: "${ff.name.trim()}"`] : []),
+    ...(ff.currency ? [`Currency: ${ff.currency}`] : []),
+    ...(ff.minAvail !== '' ? [`Min available: ${ff.minAvail}`] : []),
+  ];
+  const facColFilters: (ColFilter | null)[] = [
+    { label: 'Lender Name', node: <input className={filterCls} value={ff.name} onChange={(e) => setFfKey('name', e.target.value)} placeholder="Filter…" /> },
+    {
+      label: 'Currency',
+      node: (
+        <select className={filterCls} value={ff.currency} onChange={(e) => setFfKey('currency', e.target.value)}>
+          <option value="">All currencies</option>
+          {CURRENCIES.map((c) => (
+            <option key={c} value={c}>
+              {c}
+            </option>
+          ))}
+        </select>
+      ),
+    },
+    null,
+    {
+      label: 'Min Available Balance',
+      node: (
+        <input type="number" step="any" className={filterCls} value={ff.minAvail} onChange={(e) => setFfKey('minAvail', e.target.value)} placeholder="Min" />
+      ),
+    },
+    null,
+    null,
+    null,
+  ];
+  const facHeaders = ['Lender', 'Currency', 'General Limit', 'Active Utilized', 'Available Balance', 'Utilization %', 'Outstanding Repayments', 'Admin Fee %', 'Total Profit Margin'];
+  const facRows = (): Cell[][] =>
+    visibleFacilities.map((f) => {
+      const u = utilizedByFacility.get(f.id) ?? 0;
+      return [
+        f.lender_name,
+        f.currency,
+        round2(f.total_limit),
+        round2(u),
+        round2(f.total_limit - u),
+        f.total_limit > 0 ? `${((u / f.total_limit) * 100).toFixed(1)}%` : '0%',
+        round2(outstandingByFacility.get(f.id) ?? 0),
+        `${f.admin_fee_rate.toFixed(2)}%`,
+        round2(marginByFacility.get(f.id) ?? 0),
+      ];
+    });
+  const facExcel = () => exportCSV(`Salaba_${fileSlug(companyName)}_Credit_Facilities_${todayISO()}.csv`, facHeaders, facRows());
+  const facPdf = () => {
+    const by = (fn: (f: Facility) => number) => sumByCurrency(visibleFacilities.map((f) => ({ amount: fn(f), currency: f.currency })));
+    const ok = exportPDF({
+      title: 'Credit Facilities Summary',
+      company: companyName,
+      filters: ffSummary,
+      headers: facHeaders,
+      rows: facRows(),
+      numericCols: [2, 3, 4, 6, 8],
+      totals: [
+        ['Facilities', String(visibleFacilities.length)],
+        ['Total Limit', by((f) => f.total_limit)],
+        ['Utilized', by((f) => utilizedByFacility.get(f.id) ?? 0)],
+        ['Available', by((f) => f.total_limit - (utilizedByFacility.get(f.id) ?? 0))],
+        ['Profit Margin', by((f) => marginByFacility.get(f.id) ?? 0)],
+      ],
+    });
+    if (!ok) notify('Pop-up blocked. Please allow pop-ups for this site to export PDF.', 'error');
+  };
+
+  /* ---- Drawdowns: filters & export ---- */
+  const dfCount =
+    [df.lender, df.grantFrom, df.grantTo, df.repFrom, df.repTo, df.min, df.max].filter(Boolean).length + (df.status !== 'all' ? 1 : 0);
+  const dfSummary = [
+    ...(df.lender ? [`Lender: ${facilities.find((f) => f.id === df.lender)?.lender_name ?? ''}`] : []),
+    ...(df.grantFrom || df.grantTo ? [`Grant ${df.grantFrom ? fmtDate(df.grantFrom) : '…'} → ${df.grantTo ? fmtDate(df.grantTo) : '…'}`] : []),
+    ...(df.repFrom || df.repTo ? [`Repayment ${df.repFrom ? fmtDate(df.repFrom) : '…'} → ${df.repTo ? fmtDate(df.repTo) : '…'}`] : []),
+    ...(df.status !== 'all' ? [`Status: ${df.status === 'active' ? 'Active' : 'Repaid'}`] : []),
+    ...(df.min !== '' || df.max !== '' ? [`Principal ${df.min || '…'} – ${df.max || '…'}`] : []),
+  ];
+  const ddColFilters: (ColFilter | null)[] = [
+    {
+      label: 'Lender',
+      node: (
+        <select className={filterCls} value={df.lender} onChange={(e) => setDfKey('lender', e.target.value)}>
+          <option value="">All lenders</option>
+          {facilities.map((f) => (
+            <option key={f.id} value={f.id}>
+              {f.lender_name}
+            </option>
+          ))}
+        </select>
+      ),
+    },
+    {
+      label: 'Grant Date (from / to)',
+      node: <RangeInputs type="date" from={df.grantFrom} to={df.grantTo} onFrom={(v) => setDfKey('grantFrom', v)} onTo={(v) => setDfKey('grantTo', v)} />,
+    },
+    {
+      label: 'Principal (min / max)',
+      node: <RangeInputs type="number" from={df.min} to={df.max} onFrom={(v) => setDfKey('min', v)} onTo={(v) => setDfKey('max', v)} />,
+    },
+    null,
+    null,
+    {
+      label: 'Repayment Date (from / to)',
+      node: <RangeInputs type="date" from={df.repFrom} to={df.repTo} onFrom={(v) => setDfKey('repFrom', v)} onTo={(v) => setDfKey('repTo', v)} />,
+    },
+    null,
+    null,
+    null,
+    null,
+    null,
+    {
+      label: 'Status',
+      node: (
+        <select className={filterCls} value={df.status} onChange={(e) => setDfKey('status', e.target.value as typeof df.status)}>
+          <option value="all">All</option>
+          <option value="active">Active</option>
+          <option value="repaid">Repaid</option>
+        </select>
+      ),
+    },
+  ];
+  const ddHeaders = [
+    'Lender',
+    'Currency',
+    'Grant Date',
+    'Principal',
+    'Profit Rate %',
+    'Duration (Days)',
+    'Repayment Date',
+    'Repayment Value',
+    'Paid So Far',
+    'Remaining Balance',
+    'Profit Margin',
+    'Utilized',
+    'Status',
+    'Notes',
+  ];
+  const ddRows = (): Cell[][] =>
+    visibleDrawdowns.map((d) => {
+      const f = facilityById.get(d.facility_id);
+      const duration = d.duration_days ?? daysBetween(d.grant_date, d.repayment_date);
+      const rate = d.profit_rate ?? impliedRate(d.principal_amount, d.repayment_amount, duration);
+      const paid = d.is_repaid ? d.repayment_amount : Math.min(d.repaid_amount, d.repayment_amount);
+      return [
+        f?.lender_name ?? '',
+        f?.currency ?? '',
+        d.grant_date,
+        round2(d.principal_amount),
+        rate === null ? '' : rate.toFixed(2),
+        duration,
+        d.repayment_date,
+        round2(d.repayment_amount),
+        round2(paid),
+        round2(drawdownRemaining(d)),
+        round2(d.repayment_amount - d.principal_amount),
+        round2(drawdownUtilized(d)),
+        d.is_repaid ? 'Repaid' : d.repaid_amount > 0 ? 'Partially Repaid' : 'Active',
+        d.notes,
+      ];
+    });
+  const ddExcel = () => exportCSV(`Salaba_${fileSlug(companyName)}_Drawdowns_${todayISO()}.csv`, ddHeaders, ddRows());
+  const ddPdf = () => {
+    const by = (fn: (d: Drawdown) => number) =>
+      sumByCurrency(visibleDrawdowns.map((d) => ({ amount: fn(d), currency: facilityById.get(d.facility_id)?.currency ?? 'SAR' })));
+    const ok = exportPDF({
+      title: 'Facility Drawdowns',
+      company: companyName,
+      filters: dfSummary,
+      headers: ddHeaders,
+      rows: ddRows(),
+      numericCols: [3, 7, 8, 9, 10, 11],
+      totals: [
+        ['Drawdowns', String(visibleDrawdowns.length)],
+        ['Principal', by((d) => d.principal_amount)],
+        ['Repayment Value', by((d) => d.repayment_amount)],
+        ['Remaining', by((d) => drawdownRemaining(d))],
+        ['Profit Margin', by((d) => d.repayment_amount - d.principal_amount)],
+      ],
+    });
+    if (!ok) notify('Pop-up blocked. Please allow pop-ups for this site to export PDF.', 'error');
+  };
 
   const formFacility = facilityById.get(facilityId) ?? null;
   const formAvailable = formFacility ? formFacility.total_limit - (utilizedByFacility.get(formFacility.id) ?? 0) : 0;
@@ -2589,16 +3442,13 @@ function FacilitiesTab({
     <div className="space-y-6">
       {/* Lender summary */}
       <div className="rounded-2xl border border-slate-200 bg-white shadow-sm">
-        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 px-5 py-3">
+        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 px-4 py-3 sm:px-5">
           <h2 className="flex items-center gap-2 text-sm font-bold text-slate-700">
             <Landmark className="h-4 w-4 text-emerald-600" /> Lender Summary
           </h2>
-          <div className="flex w-full items-center gap-2 sm:w-auto [&>button]:flex-1 sm:[&>button]:flex-none">
-            {selectedFacility && (
-              <button type="button" className={btnSecondary} onClick={() => setSelectedFacility(null)}>
-                <X className="h-4 w-4" /> Clear filter
-              </button>
-            )}
+          <div className="flex w-full flex-col gap-2 sm:w-auto sm:flex-row sm:flex-wrap sm:items-center">
+            {ffCount > 0 && <ClearFiltersButton onClick={() => setFf(emptyFf)} />}
+            <ExportButtons onExcel={facExcel} onPdf={facPdf} count={visibleFacilities.length} />
             {canWrite && (
               <button type="button" className={btnPrimary} onClick={() => setShowAddFacility(true)}>
                 <Plus className="h-4 w-4" /> Add Facility
@@ -2606,6 +3456,7 @@ function FacilitiesTab({
             )}
           </div>
         </div>
+        <MobileFilterPanel filters={facColFilters} activeCount={ffCount} />
         <div className="hidden overflow-x-auto md:block">
           <table className="min-w-full divide-y divide-slate-200 text-sm">
             <thead className="bg-slate-50 text-left text-xs font-semibold uppercase tracking-wide text-slate-500">
@@ -2619,12 +3470,13 @@ function FacilitiesTab({
                 <th className="px-4 py-3 text-right">Total Profit Margin</th>
                 {canWrite && <th className="px-4 py-3" />}
               </tr>
+              <FilterRow filters={canWrite ? [...facColFilters, null] : facColFilters} />
             </thead>
             <tbody className="divide-y divide-slate-100">
-              {facilities.length === 0 ? (
-                <EmptyRow colSpan={canWrite ? 8 : 7} text="No credit facilities yet." />
+              {visibleFacilities.length === 0 ? (
+                <EmptyRow colSpan={canWrite ? 8 : 7} text={facilities.length === 0 ? 'No credit facilities yet.' : 'No facilities match the filters.'} />
               ) : (
-                facilities.map((f) => {
+                visibleFacilities.map((f) => {
                   const utilized = utilizedByFacility.get(f.id) ?? 0;
                   const available = f.total_limit - utilized;
                   const pct = f.total_limit > 0 ? Math.min(100, (utilized / f.total_limit) * 100) : 0;
@@ -2654,7 +3506,18 @@ function FacilitiesTab({
                       <td className="whitespace-nowrap px-4 py-3 text-right">{f.admin_fee_rate.toFixed(2)}%</td>
                       <td className="whitespace-nowrap px-4 py-3 text-right font-medium">{fmtMoney(marginByFacility.get(f.id) ?? 0, f.currency)}</td>
                       {canWrite && (
-                        <td className="px-4 py-3 text-right">
+                        <td className="whitespace-nowrap px-4 py-3 text-right">
+                          <button
+                            type="button"
+                            className="inline-flex items-center justify-center rounded-md p-2 text-slate-400 transition hover:bg-sky-50 hover:text-sky-600 sm:p-1.5"
+                            title="Edit facility"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setEditFacility(f);
+                            }}
+                          >
+                            <Pencil className="h-4 w-4" />
+                          </button>
                           <button
                             type="button"
                             className={btnDangerGhost}
@@ -2679,10 +3542,12 @@ function FacilitiesTab({
 
         {/* Mobile: lender summary cards */}
         <div className="divide-y divide-slate-100 md:hidden">
-          {facilities.length === 0 ? (
-            <p className="px-4 py-10 text-center text-sm text-slate-400">No credit facilities yet.</p>
+          {visibleFacilities.length === 0 ? (
+            <p className="px-4 py-10 text-center text-sm text-slate-400">
+              {facilities.length === 0 ? 'No credit facilities yet.' : 'No facilities match the filters.'}
+            </p>
           ) : (
-            facilities.map((f) => {
+            visibleFacilities.map((f) => {
               const utilized = utilizedByFacility.get(f.id) ?? 0;
               const available = f.total_limit - utilized;
               const pct = f.total_limit > 0 ? Math.min(100, (utilized / f.total_limit) * 100) : 0;
@@ -2712,6 +3577,18 @@ function FacilitiesTab({
                     <MiniStat label="Admin Fee" value={`${f.admin_fee_rate.toFixed(2)}%`} />
                   </div>
                   <p className="text-xs text-emerald-700">{active ? 'Showing this lender\'s drawdowns below · tap to clear' : 'Tap to filter drawdowns'}</p>
+                  {canWrite && (
+                    <button
+                      type="button"
+                      className={`${btnSecondary} min-h-[44px] w-full`}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setEditFacility(f);
+                      }}
+                    >
+                      <Pencil className="h-4 w-4" /> Edit Facility
+                    </button>
+                  )}
                 </div>
               );
             })
@@ -2827,8 +3704,8 @@ function FacilitiesTab({
 
       {/* Drawdowns table */}
       <div className="rounded-2xl border border-slate-200 bg-white shadow-sm">
-        <div className="flex items-center justify-between border-b border-slate-200 px-5 py-3">
-          <h2 className="flex items-center gap-2 text-sm font-bold text-slate-700">
+        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 px-4 py-3 sm:px-5">
+          <h2 className="flex flex-wrap items-center gap-2 text-sm font-bold text-slate-700">
             <Banknote className="h-4 w-4 text-emerald-600" /> Facility Drawdowns
             {selectedFacility && (
               <span className="rounded-full bg-emerald-100 px-2 py-0.5 text-xs font-semibold text-emerald-700">
@@ -2837,7 +3714,12 @@ function FacilitiesTab({
             )}
             <span className="text-slate-400">({visibleDrawdowns.length})</span>
           </h2>
+          <div className="flex w-full flex-col gap-2 sm:w-auto sm:flex-row sm:items-center">
+            {dfCount > 0 && <ClearFiltersButton onClick={() => setDf(emptyDf)} />}
+            <ExportButtons onExcel={ddExcel} onPdf={ddPdf} count={visibleDrawdowns.length} />
+          </div>
         </div>
+        <MobileFilterPanel filters={ddColFilters} activeCount={dfCount} />
         <div className="hidden overflow-x-auto md:block">
           <table className="min-w-full divide-y divide-slate-200 text-sm">
             <thead className="bg-slate-50 text-left text-xs font-semibold uppercase tracking-wide text-slate-500">
@@ -2856,6 +3738,7 @@ function FacilitiesTab({
                 <th className="px-4 py-3">Status</th>
                 {canWrite && <th className="px-4 py-3 text-right">Actions</th>}
               </tr>
+              <FilterRow filters={canWrite ? [...ddColFilters, null] : ddColFilters} />
             </thead>
             <tbody className="divide-y divide-slate-100">
               {visibleDrawdowns.length === 0 ? (
@@ -2946,6 +3829,15 @@ function FacilitiesTab({
                                 Mark Repaid
                               </button>
                             )}
+                            <button
+                              type="button"
+                              className="inline-flex items-center justify-center rounded-md p-2 text-slate-400 transition hover:bg-sky-50 hover:text-sky-600 sm:p-1.5"
+                              disabled={busyId === d.id}
+                              onClick={() => setEditDrawdown(d)}
+                              title="Edit drawdown"
+                            >
+                              <Pencil className="h-4 w-4" />
+                            </button>
                             <button
                               type="button"
                               className={btnDangerGhost}
@@ -3050,7 +3942,15 @@ function FacilitiesTab({
                       )}
                       <button
                         type="button"
-                        className={`${btnSecondary} min-h-[44px] text-red-600 hover:bg-red-50 ${d.is_repaid ? 'col-span-2' : ''}`}
+                        className={`${btnSecondary} min-h-[44px]`}
+                        disabled={busyId === d.id}
+                        onClick={() => setEditDrawdown(d)}
+                      >
+                        <Pencil className="h-4 w-4" /> Edit
+                      </button>
+                      <button
+                        type="button"
+                        className={`${btnSecondary} min-h-[44px] text-red-600 hover:bg-red-50 ${d.is_repaid ? '' : 'col-span-2'}`}
                         disabled={busyId === d.id}
                         onClick={() => void deleteDrawdown(d)}
                       >
@@ -3067,6 +3967,30 @@ function FacilitiesTab({
 
       {showAddFacility && (
         <AddFacilityModal companyId={companyId} onClose={() => setShowAddFacility(false)} reload={reload} notify={notify} />
+      )}
+
+      {editFacility && (
+        <EditFacilityModal
+          facility={editFacility}
+          utilized={utilizedByFacility.get(editFacility.id) ?? 0}
+          onClose={() => setEditFacility(null)}
+          reload={reload}
+          notify={notify}
+        />
+      )}
+
+      {editDrawdown && (
+        <EditDrawdownModal
+          drawdown={editDrawdown}
+          facilities={facilities}
+          payees={payees}
+          utilizedByFacility={utilizedByFacility}
+          hasLinkedPayable={(linkedPayableCount.get(editDrawdown.id) ?? 0) > 0}
+          userId={userId}
+          onClose={() => setEditDrawdown(null)}
+          reload={reload}
+          notify={notify}
+        />
       )}
 
       {deductionTarget && (
@@ -3257,6 +4181,321 @@ function DeductionModal({
           <button type="submit" className={btnPrimary} disabled={busy}>
             {busy ? <Loader2 className="h-4 w-4 animate-spin" /> : <Check className="h-4 w-4" />}
             Record Deduction
+          </button>
+        </div>
+      </form>
+    </Modal>
+  );
+}
+
+function EditFacilityModal({
+  facility,
+  utilized,
+  onClose,
+  reload,
+  notify,
+}: {
+  facility: Facility;
+  utilized: number;
+  onClose: () => void;
+  reload: () => Promise<void>;
+  notify: Notify;
+}) {
+  const [lender, setLender] = useState(facility.lender_name);
+  const [limit, setLimit] = useState(String(facility.total_limit));
+  const [fee, setFee] = useState(String(facility.admin_fee_rate));
+  const [currency, setCurrency] = useState<Currency>(facility.currency);
+  const [busy, setBusy] = useState(false);
+
+  const save = async (e: FormEvent) => {
+    e.preventDefault();
+    const totalLimit = round2(num(limit));
+    if (!lender.trim() || totalLimit <= 0) {
+      notify('Lender name and a positive limit are required.', 'error');
+      return;
+    }
+    if (num(fee) < 0) {
+      notify('Admin fee rate cannot be negative.', 'error');
+      return;
+    }
+    if (totalLimit < utilized - 0.005) {
+      const proceed = window.confirm(
+        `The new limit (${fmtMoney(totalLimit, currency)}) is below the active utilized amount (${fmtMoney(utilized, facility.currency)}). Save anyway?`,
+      );
+      if (!proceed) return;
+    }
+    if (currency !== facility.currency && utilized > 0) {
+      const proceed = window.confirm(
+        'Changing the currency does not convert existing drawdown amounts. Linked repayments will be re-labelled on their next edit. Continue?',
+      );
+      if (!proceed) return;
+    }
+    setBusy(true);
+    const { error } = await supabase
+      .from('credit_facilities')
+      .update({ lender_name: lender.trim(), total_limit: totalLimit, admin_fee_rate: num(fee), currency })
+      .eq('id', facility.id);
+    setBusy(false);
+    if (error) {
+      notify(`Could not update facility: ${error.message}`, 'error');
+      return;
+    }
+    await reload();
+    notify('Credit facility updated.');
+    onClose();
+  };
+
+  return (
+    <Modal title="Edit Credit Facility" icon={<Pencil className="h-5 w-5 text-sky-600" />} onClose={onClose}>
+      <form onSubmit={save} className="space-y-4">
+        <div>
+          <label className={labelCls}>Lender Name</label>
+          <input className={inputCls} value={lender} onChange={(e) => setLender(e.target.value)} required />
+        </div>
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+          <div>
+            <label className={labelCls}>General Limit</label>
+            <input type="number" min="0" step="0.01" className={inputCls} value={limit} onChange={(e) => setLimit(e.target.value)} required />
+          </div>
+          <div>
+            <label className={labelCls}>Currency</label>
+            <select className={inputCls} value={currency} onChange={(e) => setCurrency(e.target.value as Currency)}>
+              {CURRENCIES.map((c) => (
+                <option key={c} value={c}>
+                  {c}
+                </option>
+              ))}
+            </select>
+          </div>
+        </div>
+        <div>
+          <label className={labelCls}>Admin Fee Rate (%)</label>
+          <input type="number" min="0" step="0.001" className={inputCls} value={fee} onChange={(e) => setFee(e.target.value)} />
+        </div>
+        <p className="text-xs text-slate-500">Currently utilized: {fmtMoney(utilized, facility.currency)}</p>
+        <div className="flex flex-col-reverse gap-2 sm:flex-row sm:justify-end [&>button]:w-full sm:[&>button]:w-auto">
+          <button type="button" className={btnSecondary} onClick={onClose}>
+            Cancel
+          </button>
+          <button type="submit" className={btnPrimary} disabled={busy}>
+            {busy ? <Loader2 className="h-4 w-4 animate-spin" /> : <Check className="h-4 w-4" />}
+            Save Changes
+          </button>
+        </div>
+      </form>
+    </Modal>
+  );
+}
+
+function EditDrawdownModal({
+  drawdown,
+  facilities,
+  payees,
+  utilizedByFacility,
+  hasLinkedPayable,
+  userId,
+  onClose,
+  reload,
+  notify,
+}: {
+  drawdown: Drawdown;
+  facilities: Facility[];
+  payees: NamedItem[];
+  utilizedByFacility: Map<string, number>;
+  hasLinkedPayable: boolean;
+  userId: string;
+  onClose: () => void;
+  reload: () => Promise<void>;
+  notify: Notify;
+}) {
+  const initialDuration = drawdown.duration_days ?? daysBetween(drawdown.grant_date, drawdown.repayment_date);
+  const [facilityId, setFacilityId] = useState(drawdown.facility_id);
+  const [grantDate, setGrantDate] = useState(drawdown.grant_date);
+  const [principal, setPrincipal] = useState(String(drawdown.principal_amount));
+  const [repaymentDate, setRepaymentDate] = useState(drawdown.repayment_date);
+  const [repaymentAmount, setRepaymentAmount] = useState(String(drawdown.repayment_amount));
+  const [duration, setDuration] = useState(String(initialDuration));
+  const [rate, setRate] = useState(
+    drawdown.profit_rate === null ? String(impliedRate(drawdown.principal_amount, drawdown.repayment_amount, initialDuration) ?? '') : String(drawdown.profit_rate),
+  );
+  const [notes, setNotes] = useState(drawdown.notes);
+  const [busy, setBusy] = useState(false);
+
+  const facility = facilities.find((f) => f.id === facilityId) ?? null;
+  const p = round2(num(principal));
+  const r = round2(num(repaymentAmount));
+  const days = Math.round(num(duration));
+  const margin = round2(r - p);
+
+  // Keep Grant Date, Duration and Repayment Date consistent with each other.
+  const onGrantChange = (v: string) => {
+    setGrantDate(v);
+    if (v && days > 0) setRepaymentDate(addDays(v, days));
+  };
+  const onDurationChange = (v: string) => {
+    setDuration(v);
+    const n = Math.round(num(v));
+    if (grantDate && n > 0) setRepaymentDate(addDays(grantDate, n));
+  };
+  const onRepaymentDateChange = (v: string) => {
+    setRepaymentDate(v);
+    if (grantDate && v) setDuration(String(daysBetween(grantDate, v)));
+  };
+  const recalcFromRate = () => {
+    const m = round2(p * (num(rate) / 100) * (days / 360));
+    setRepaymentAmount(String(round2(p + m)));
+  };
+
+  const save = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!facility) {
+      notify('Please select a lender.', 'error');
+      return;
+    }
+    if (p <= 0) {
+      notify('Principal amount must be greater than zero.', 'error');
+      return;
+    }
+    if (!grantDate || !repaymentDate || days <= 0 || daysBetween(grantDate, repaymentDate) !== days) {
+      notify('Repayment date must be after the grant date and match the duration.', 'error');
+      return;
+    }
+    if (r < p) {
+      notify('Repayment amount cannot be less than the principal.', 'error');
+      return;
+    }
+    if (r < drawdown.repaid_amount - 0.005) {
+      notify(`Repayment amount cannot be less than the amount already repaid (${fmtMoney(drawdown.repaid_amount, facility.currency)}).`, 'error');
+      return;
+    }
+    const isRepaid = drawdown.is_repaid || drawdown.repaid_amount >= r - 0.005;
+    const newRepaid = isRepaid ? r : round2(drawdown.repaid_amount);
+    const after: Drawdown = { ...drawdown, facility_id: facility.id, principal_amount: p, repayment_amount: r, repaid_amount: newRepaid, is_repaid: isRepaid };
+    const ownBefore = drawdown.facility_id === facility.id ? drawdownUtilized(drawdown) : 0;
+    const available = facility.total_limit - (utilizedByFacility.get(facility.id) ?? 0) + ownBefore;
+    if (drawdownUtilized(after) > available + 0.005) {
+      notify(`Principal exceeds the available balance of ${facility.lender_name} (${fmtMoney(available, facility.currency)}).`, 'error');
+      return;
+    }
+
+    setBusy(true);
+    const { error } = await supabase
+      .from('facility_drawdowns')
+      .update({
+        facility_id: facility.id,
+        grant_date: grantDate,
+        principal_amount: p,
+        repayment_date: repaymentDate,
+        repayment_amount: r,
+        repaid_amount: newRepaid,
+        is_repaid: isRepaid,
+        duration_days: days,
+        profit_rate: rate.trim() === '' ? null : num(rate),
+        notes: notes.trim(),
+      })
+      .eq('id', drawdown.id);
+    if (error) {
+      setBusy(false);
+      notify(`Could not update drawdown: ${error.message}`, 'error');
+      return;
+    }
+
+    // Sync the linked row in the unified payments schedule.
+    let syncError = '';
+    try {
+      if (hasLinkedPayable) {
+        const patch: Row = {
+          due_date: repaymentDate,
+          total_amount: r,
+          paid_amount: newRepaid,
+          currency: facility.currency,
+          status: computeStatus(r, newRepaid),
+        };
+        if (facility.id !== drawdown.facility_id) {
+          patch.payee_id = await ensurePayeeId(drawdown.company_id, facility.lender_name, payees);
+        }
+        const { error: pErr } = await supabase.from('payables').update(patch).eq('drawdown_id', drawdown.id);
+        if (pErr) throw pErr;
+      } else if (!isRepaid) {
+        await insertBankRepaymentPayable({ ...after, grant_date: grantDate, repayment_date: repaymentDate }, facility, payees, userId);
+      }
+    } catch (err) {
+      syncError = errorMessage(err);
+    }
+    setBusy(false);
+    await reload();
+    if (syncError) notify(`Drawdown updated, but the linked payment could not be synced: ${syncError}`, 'error');
+    else notify('Drawdown updated and synced to the payments schedule.');
+    onClose();
+  };
+
+  return (
+    <Modal title="Edit Facility Drawdown" icon={<Pencil className="h-5 w-5 text-sky-600" />} onClose={onClose} wide>
+      <form onSubmit={save} className="space-y-4">
+        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
+          <div className="sm:col-span-2">
+            <label className={labelCls}>Lender</label>
+            <select className={inputCls} value={facilityId} onChange={(e) => setFacilityId(e.target.value)} required>
+              {facilities.map((f) => (
+                <option key={f.id} value={f.id}>
+                  {f.lender_name} ({f.currency})
+                </option>
+              ))}
+            </select>
+          </div>
+          <div>
+            <label className={labelCls}>Grant Date</label>
+            <input type="date" className={inputCls} value={grantDate} onChange={(e) => onGrantChange(e.target.value)} required />
+          </div>
+          <div>
+            <label className={labelCls}>Principal Amount</label>
+            <input type="number" min="0" step="0.01" className={inputCls} value={principal} onChange={(e) => setPrincipal(e.target.value)} required />
+          </div>
+          <div>
+            <label className={labelCls}>Duration (Days)</label>
+            <input type="number" min="1" step="1" className={inputCls} value={duration} onChange={(e) => onDurationChange(e.target.value)} required />
+          </div>
+          <div>
+            <label className={labelCls}>Repayment Date</label>
+            <input type="date" className={inputCls} value={repaymentDate} onChange={(e) => onRepaymentDateChange(e.target.value)} required />
+          </div>
+          <div>
+            <label className={labelCls}>Profit Rate (%)</label>
+            <div className="flex gap-2">
+              <input type="number" min="0" step="0.0001" className={inputCls} value={rate} onChange={(e) => setRate(e.target.value)} />
+              <button type="button" className={`${btnSecondary} shrink-0 px-3`} onClick={recalcFromRate} title="Recalculate repayment amount from rate">
+                <Calculator className="h-4 w-4" />
+              </button>
+            </div>
+          </div>
+          <div>
+            <label className={labelCls}>Repayment Amount</label>
+            <input type="number" min="0" step="0.01" className={inputCls} value={repaymentAmount} onChange={(e) => setRepaymentAmount(e.target.value)} required />
+          </div>
+          <div className="sm:col-span-2 lg:col-span-4">
+            <label className={labelCls}>Notes</label>
+            <input className={inputCls} value={notes} onChange={(e) => setNotes(e.target.value)} />
+          </div>
+        </div>
+
+        <div className="grid grid-cols-2 gap-3 rounded-xl border border-emerald-100 bg-emerald-50/60 p-3 sm:grid-cols-4">
+          <CalcCell label="Profit Margin" value={fmtMoney(margin, facility?.currency)} auto danger={margin < 0} />
+          <CalcCell label="Implied Rate" value={(() => { const ir = impliedRate(p, r, days); return ir === null ? '—' : `${ir.toFixed(4)}%`; })()} auto />
+          <CalcCell label="Already Repaid" value={fmtMoney(drawdown.repaid_amount, facility?.currency)} />
+          <CalcCell label="Remaining After Edit" value={fmtMoney(Math.max(0, r - drawdown.repaid_amount), facility?.currency)} strong />
+        </div>
+        <p className="text-[11px] text-slate-500">
+          Changing the grant date or duration updates the repayment date (and vice-versa). Use the calculator button to recompute the repayment amount as
+          Principal × Rate ÷ 100 × Days ÷ 360. The linked row in the payments schedule is updated automatically.
+        </p>
+
+        <div className="flex flex-col-reverse gap-2 sm:flex-row sm:justify-end [&>button]:w-full sm:[&>button]:w-auto">
+          <button type="button" className={btnSecondary} onClick={onClose}>
+            Cancel
+          </button>
+          <button type="submit" className={btnPrimary} disabled={busy}>
+            {busy ? <Loader2 className="h-4 w-4 animate-spin" /> : <Check className="h-4 w-4" />}
+            Save Changes
           </button>
         </div>
       </form>
