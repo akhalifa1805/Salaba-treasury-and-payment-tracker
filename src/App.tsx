@@ -9,7 +9,8 @@
  * Security note: all access control is ultimately enforced by Supabase RLS.
  * The role checks in this file only shape the UI (hide / disable write actions).
  */
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import type { FormEvent, ReactNode } from 'react';
 import { createClient } from '@supabase/supabase-js';
 import type { Session } from '@supabase/supabase-js';
@@ -1199,9 +1200,6 @@ const countdownText = (dueDate: string, status: PayableStatus): string => {
   return `${d}d left`;
 };
 
-const filterCls =
-  'w-full min-w-0 rounded-md border border-slate-200 bg-white px-2 py-1.5 text-base font-normal normal-case tracking-normal text-slate-700 outline-none focus:border-emerald-500 focus:ring-1 focus:ring-emerald-500/30 md:py-1 md:text-xs';
-
 function ExportButtons({ onExcel, onPdf, count }: { onExcel: () => void; onPdf: () => void; count: number }) {
   return (
     <div className="flex gap-2">
@@ -1230,103 +1228,423 @@ function ClearFiltersButton({ onClick }: { onClick: () => void }) {
     <button
       type="button"
       onClick={onClick}
-      className="inline-flex items-center justify-center gap-1.5 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2.5 text-xs font-semibold text-amber-800 transition hover:bg-amber-100 sm:py-1.5"
+      className="inline-flex items-center justify-center gap-1.5 rounded-full border border-amber-200 bg-amber-50 px-3 py-1.5 text-xs font-semibold text-amber-800 transition hover:bg-amber-100"
     >
       <FilterX className="h-4 w-4" /> Clear All Filters
     </button>
   );
 }
 
-/** Column filter definition: rendered in the desktop filter row and in the mobile filter panel. */
-interface ColFilter {
+/* ------------------------------------------------------------------ */
+/* Excel / Airtable-style column header filters                        */
+/* ------------------------------------------------------------------ */
+
+type FilterKind = 'set' | 'date' | 'range';
+
+interface ColumnDef<T> {
+  key: string;
   label: string;
-  node: ReactNode;
+  kind: FilterKind;
+  /** set → display value, date → ISO yyyy-mm-dd, range → number */
+  get: (row: T) => string | number;
 }
 
-/** Mobile (md:hidden) collapsible panel that renders the same column filters as the desktop filter row. */
-function MobileFilterPanel({ filters, activeCount }: { filters: (ColFilter | null)[]; activeCount: number }) {
+type FilterValue =
+  | { kind: 'set'; values: string[] }
+  | { kind: 'date'; from: string; to: string; preset: string }
+  | { kind: 'range'; min: string; max: string };
+
+type FilterState = Record<string, FilterValue | undefined>;
+
+const isFilterActive = (v: FilterValue | undefined): v is FilterValue => {
+  if (!v) return false;
+  if (v.kind === 'set') return v.values.length > 0;
+  if (v.kind === 'date') return Boolean(v.from || v.to);
+  return v.min !== '' || v.max !== '';
+};
+
+function applyColumnFilters<T>(rows: T[], cols: ColumnDef<T>[], state: FilterState): T[] {
+  const active = cols.filter((c) => isFilterActive(state[c.key]));
+  if (active.length === 0) return rows;
+  return rows.filter((r) =>
+    active.every((c) => {
+      const v = state[c.key] as FilterValue;
+      const x = c.get(r);
+      if (v.kind === 'set') return v.values.includes(String(x));
+      if (v.kind === 'date') {
+        const d = String(x);
+        if (!d) return false;
+        if (v.from && d < v.from) return false;
+        if (v.to && d > v.to) return false;
+        return true;
+      }
+      const n = Number(x);
+      if (v.min !== '' && n < num(v.min)) return false;
+      if (v.max !== '' && n > num(v.max)) return false;
+      return true;
+    }),
+  );
+}
+
+function filterChipText<T>(c: ColumnDef<T>, v: FilterValue): string {
+  if (v.kind === 'set') {
+    const shown = v.values.length <= 2 ? v.values.join(', ') : `${v.values.slice(0, 2).join(', ')} +${v.values.length - 2}`;
+    return `${c.label}: ${shown}`;
+  }
+  if (v.kind === 'date') {
+    if (v.preset) return `${c.label}: ${v.preset}`;
+    if (v.from && v.to) return `${c.label}: ${fmtDate(v.from)} → ${fmtDate(v.to)}`;
+    return v.from ? `${c.label}: from ${fmtDate(v.from)}` : `${c.label}: until ${fmtDate(v.to)}`;
+  }
+  const f = (s: string) => moneyFmt.format(num(s));
+  if (v.min !== '' && v.max !== '') return `${c.label}: ${f(v.min)} – ${f(v.max)}`;
+  return v.min !== '' ? `${c.label}: ≥ ${f(v.min)}` : `${c.label}: ≤ ${f(v.max)}`;
+}
+
+/** Column filter state for one table. */
+function useColumnFilters() {
+  const [state, setState] = useState<FilterState>({});
+  const setCol = useCallback((key: string, v: FilterValue | undefined) => setState((prev) => ({ ...prev, [key]: v })), []);
+  const clearAll = useCallback(() => setState({}), []);
+  return { state, setCol, clearAll, setState };
+}
+
+const popInputCls =
+  'w-full rounded-md border border-slate-300 bg-white px-2.5 py-2 text-base text-slate-800 outline-none focus:border-indigo-500 focus:ring-2 focus:ring-indigo-500/20 sm:py-1.5 sm:text-sm';
+
+/**
+ * Filter icon (or pill on mobile) that opens a floating popover anchored to it.
+ * Rendered through a portal with fixed positioning so scroll containers never clip it.
+ */
+function ColumnFilterButton<T>({
+  col,
+  rows,
+  value,
+  onChange,
+  variant = 'icon',
+}: {
+  col: ColumnDef<T>;
+  rows: T[];
+  value: FilterValue | undefined;
+  onChange: (v: FilterValue | undefined) => void;
+  variant?: 'icon' | 'pill';
+}) {
   const [open, setOpen] = useState(false);
-  return (
-    <div className="border-b border-slate-200 px-4 py-3 md:hidden">
+  const [pos, setPos] = useState<{ left: number; top?: number; bottom?: number; maxH: number }>({ left: 0, top: 0, maxH: 360 });
+  const btnRef = useRef<HTMLButtonElement>(null);
+  const popRef = useRef<HTMLDivElement>(null);
+  const active = isFilterActive(value);
+
+  const place = useCallback(() => {
+    const el = btnRef.current;
+    if (!el) return;
+    const r = el.getBoundingClientRect();
+    const width = Math.min(288, window.innerWidth - 16);
+    const left = Math.max(8, Math.min(r.left, window.innerWidth - width - 8));
+    const below = window.innerHeight - r.bottom - 12;
+    const above = r.top - 12;
+    if (below >= 280 || below >= above) setPos({ left, top: r.bottom + 6, maxH: Math.max(160, below) });
+    else setPos({ left, bottom: window.innerHeight - r.top + 6, maxH: Math.max(160, above) });
+  }, []);
+
+  useEffect(() => {
+    if (!open) return;
+    place();
+    const onDown = (e: MouseEvent | TouchEvent) => {
+      const t = e.target as Node;
+      if (popRef.current?.contains(t) || btnRef.current?.contains(t)) return;
+      setOpen(false);
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setOpen(false);
+    };
+    document.addEventListener('mousedown', onDown);
+    document.addEventListener('touchstart', onDown);
+    document.addEventListener('keydown', onKey);
+    window.addEventListener('resize', place);
+    window.addEventListener('scroll', place, true);
+    return () => {
+      document.removeEventListener('mousedown', onDown);
+      document.removeEventListener('touchstart', onDown);
+      document.removeEventListener('keydown', onKey);
+      window.removeEventListener('resize', place);
+      window.removeEventListener('scroll', place, true);
+    };
+  }, [open, place]);
+
+  const trigger =
+    variant === 'icon' ? (
       <button
+        ref={btnRef}
         type="button"
-        onClick={() => setOpen((v) => !v)}
-        className="flex w-full items-center justify-between rounded-lg bg-slate-50 px-3 py-2.5 text-sm font-semibold text-slate-700"
+        onClick={(e) => {
+          e.stopPropagation();
+          setOpen((o) => !o);
+        }}
+        className={`inline-flex h-6 w-6 shrink-0 items-center justify-center rounded transition ${
+          active ? 'bg-indigo-50 text-indigo-600 ring-1 ring-indigo-200' : 'text-slate-400 hover:bg-slate-200 hover:text-slate-600'
+        }`}
+        title={`Filter ${col.label}`}
+        aria-label={`Filter ${col.label}`}
+        aria-expanded={open}
       >
-        <span className="flex items-center gap-2">
-          <Filter className="h-4 w-4" /> Column Filters
-          {activeCount > 0 && <span className="rounded-full bg-emerald-600 px-2 py-0.5 text-xs text-white">{activeCount}</span>}
-        </span>
-        <ChevronDown className={`h-4 w-4 transition ${open ? 'rotate-180' : ''}`} />
+        <Filter className="h-3.5 w-3.5" />
       </button>
-      {open && (
-        <div className="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-2">
-          {filters
-            .filter((f): f is ColFilter => f !== null)
-            .map((f) => (
-              <div key={f.label}>
-                <p className={labelCls}>{f.label}</p>
-                {f.node}
+    ) : (
+      <button
+        ref={btnRef}
+        type="button"
+        onClick={() => setOpen((o) => !o)}
+        className={`inline-flex shrink-0 items-center gap-1.5 rounded-full border px-3 py-2 text-xs font-semibold transition ${
+          active ? 'border-indigo-200 bg-indigo-50 text-indigo-700' : 'border-slate-200 bg-white text-slate-600'
+        }`}
+        aria-expanded={open}
+      >
+        <Filter className="h-3.5 w-3.5" />
+        {col.label}
+        <ChevronDown className="h-3 w-3" />
+      </button>
+    );
+
+  return (
+    <>
+      {trigger}
+      {open &&
+        createPortal(
+          <div
+            ref={popRef}
+            style={{ left: pos.left, top: pos.top, bottom: pos.bottom, maxHeight: pos.maxH }}
+            className="fixed z-[70] flex w-[min(18rem,calc(100vw-1rem))] flex-col overflow-hidden rounded-xl border border-slate-200 bg-white text-left text-sm font-normal normal-case tracking-normal text-slate-700 shadow-2xl"
+            onMouseDown={(e) => e.stopPropagation()}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between border-b border-slate-100 px-3 py-2">
+              <span className="flex items-center gap-1.5 text-xs font-bold uppercase tracking-wide text-slate-500">
+                <Filter className="h-3.5 w-3.5" /> {col.label}
+              </span>
+              <button type="button" className="rounded p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700" onClick={() => setOpen(false)} aria-label="Close">
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <div className="min-h-0 flex-1 overflow-y-auto p-3">
+              {col.kind === 'set' && <SetFilterBody col={col} rows={rows} value={value} onChange={onChange} />}
+              {col.kind === 'date' && <DateFilterBody value={value} onChange={onChange} />}
+              {col.kind === 'range' && <RangeFilterBody value={value} onChange={onChange} />}
+            </div>
+            {active && (
+              <div className="border-t border-slate-100 px-3 py-2 text-right">
+                <button type="button" className="text-xs font-semibold text-red-600 hover:underline" onClick={() => onChange(undefined)}>
+                  Remove filter
+                </button>
               </div>
-            ))}
-        </div>
-      )}
+            )}
+          </div>,
+          document.body,
+        )}
+    </>
+  );
+}
+
+function SetFilterBody<T>({
+  col,
+  rows,
+  value,
+  onChange,
+}: {
+  col: ColumnDef<T>;
+  rows: T[];
+  value: FilterValue | undefined;
+  onChange: (v: FilterValue | undefined) => void;
+}) {
+  const [q, setQ] = useState('');
+  const selected = value && value.kind === 'set' ? value.values : [];
+  const options = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const r of rows) {
+      const v = String(col.get(r));
+      counts.set(v, (counts.get(v) ?? 0) + 1);
+    }
+    // Keep selected values listed even if no row currently has them.
+    for (const s of selected) if (!counts.has(s)) counts.set(s, 0);
+    return [...counts.entries()].sort((a, b) => a[0].localeCompare(b[0]));
+  }, [rows, col, selected]);
+  const shown = q.trim() ? options.filter(([v]) => v.toLowerCase().includes(q.trim().toLowerCase())) : options;
+  const commit = (vals: string[]) => onChange(vals.length ? { kind: 'set', values: vals } : undefined);
+  const toggle = (v: string) => commit(selected.includes(v) ? selected.filter((x) => x !== v) : [...selected, v]);
+
+  return (
+    <div className="space-y-2">
+      <div className="relative">
+        <Search className="pointer-events-none absolute left-2.5 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
+        <input className={`${popInputCls} pl-8`} placeholder="Search values…" value={q} onChange={(e) => setQ(e.target.value)} autoFocus />
+      </div>
+      <div className="flex items-center justify-between text-xs">
+        <button
+          type="button"
+          className="font-semibold text-indigo-600 hover:underline"
+          onClick={() => commit([...new Set([...selected, ...shown.map(([v]) => v)])])}
+        >
+          Select All{q.trim() ? ' (matching)' : ''}
+        </button>
+        <button type="button" className="font-semibold text-slate-500 hover:underline" onClick={() => commit([])}>
+          Clear
+        </button>
+      </div>
+      <div className="max-h-56 overflow-y-auto rounded-lg border border-slate-100">
+        {shown.length === 0 ? (
+          <p className="px-3 py-4 text-center text-xs text-slate-400">No values</p>
+        ) : (
+          shown.map(([v, count]) => (
+            <label key={v} className="flex cursor-pointer items-center gap-2 px-3 py-2 text-sm hover:bg-slate-50 sm:py-1.5">
+              <input type="checkbox" className="h-4 w-4 shrink-0 accent-indigo-600" checked={selected.includes(v)} onChange={() => toggle(v)} />
+              <span className="min-w-0 flex-1 truncate" title={v}>
+                {v || '(blank)'}
+              </span>
+              <span className="text-xs text-slate-400">{count}</span>
+            </label>
+          ))
+        )}
+      </div>
+      <p className="text-[11px] text-slate-400">{selected.length ? `${selected.length} selected` : 'No selection — all rows shown'}</p>
     </div>
   );
 }
 
-/** Desktop filter row rendered directly beneath a table's <thead> header row. */
-function FilterRow({ filters }: { filters: (ColFilter | null)[] }) {
+function DateFilterBody({ value, onChange }: { value: FilterValue | undefined; onChange: (v: FilterValue | undefined) => void }) {
+  const cur = value && value.kind === 'date' ? value : { kind: 'date' as const, from: '', to: '', preset: '' };
+  const set = (from: string, to: string, preset = '') => onChange(from || to ? { kind: 'date', from, to, preset } : undefined);
+  const today = todayISO();
+  const presets: [string, string, string][] = [
+    ['Today', today, today],
+    ['Next 7 Days', today, addDays(today, 7)],
+    ['Next 30 Days', today, addDays(today, 30)],
+    ['Overdue', '', addDays(today, -1)],
+  ];
   return (
-    <tr className="bg-slate-50/80">
-      {filters.map((f, i) => (
-        <th key={i} className="px-2 pb-2 pt-0 align-top font-normal">
-          {f ? f.node : null}
-        </th>
-      ))}
-    </tr>
+    <div className="space-y-3">
+      <div className="grid grid-cols-2 gap-2">
+        {presets.map(([label, f, t]) => (
+          <button
+            key={label}
+            type="button"
+            onClick={() => set(f, t, label)}
+            className={`rounded-lg border px-2 py-2 text-xs font-semibold transition sm:py-1.5 ${
+              cur.preset === label ? 'border-indigo-300 bg-indigo-50 text-indigo-700' : 'border-slate-200 text-slate-600 hover:bg-slate-50'
+            }`}
+          >
+            {label}
+          </button>
+        ))}
+      </div>
+      <div>
+        <p className="mb-1 text-[11px] font-semibold uppercase tracking-wide text-slate-500">From Date</p>
+        <input type="date" className={popInputCls} value={cur.from} onChange={(e) => set(e.target.value, cur.to)} />
+      </div>
+      <div>
+        <p className="mb-1 text-[11px] font-semibold uppercase tracking-wide text-slate-500">To Date</p>
+        <input type="date" className={popInputCls} value={cur.to} onChange={(e) => set(cur.from, e.target.value)} />
+      </div>
+    </div>
   );
 }
 
-function RangeInputs({
-  type,
-  from,
-  to,
-  onFrom,
-  onTo,
-  fromPlaceholder = 'Min',
-  toPlaceholder = 'Max',
+function RangeFilterBody({ value, onChange }: { value: FilterValue | undefined; onChange: (v: FilterValue | undefined) => void }) {
+  const cur = value && value.kind === 'range' ? value : { kind: 'range' as const, min: '', max: '' };
+  const set = (min: string, max: string) => onChange(min !== '' || max !== '' ? { kind: 'range', min, max } : undefined);
+  return (
+    <div className="grid grid-cols-2 gap-2">
+      <div>
+        <p className="mb-1 text-[11px] font-semibold uppercase tracking-wide text-slate-500">Min</p>
+        <input type="number" step="any" inputMode="decimal" className={popInputCls} value={cur.min} onChange={(e) => set(e.target.value, cur.max)} placeholder="No min" autoFocus />
+      </div>
+      <div>
+        <p className="mb-1 text-[11px] font-semibold uppercase tracking-wide text-slate-500">Max</p>
+        <input type="number" step="any" inputMode="decimal" className={popInputCls} value={cur.max} onChange={(e) => set(cur.min, e.target.value)} placeholder="No max" />
+      </div>
+    </div>
+  );
+}
+
+/** Compact single-line header cell: label + optional filter icon. */
+function FilterTh<T>({
+  label,
+  col,
+  rows,
+  filters,
+  align = 'left',
 }: {
-  type: 'date' | 'number';
-  from: string;
-  to: string;
-  onFrom: (v: string) => void;
-  onTo: (v: string) => void;
-  fromPlaceholder?: string;
-  toPlaceholder?: string;
+  label: string;
+  col?: ColumnDef<T>;
+  rows: T[];
+  filters: ReturnType<typeof useColumnFilters>;
+  align?: 'left' | 'right';
 }) {
   return (
-    <div className="flex flex-col gap-1">
-      <input
-        type={type}
-        className={filterCls}
-        value={from}
-        onChange={(e) => onFrom(e.target.value)}
-        placeholder={fromPlaceholder}
-        title={type === 'date' ? 'From' : fromPlaceholder}
-        step={type === 'number' ? 'any' : undefined}
-      />
-      <input
-        type={type}
-        className={filterCls}
-        value={to}
-        onChange={(e) => onTo(e.target.value)}
-        placeholder={toPlaceholder}
-        title={type === 'date' ? 'To' : toPlaceholder}
-        step={type === 'number' ? 'any' : undefined}
-      />
+    <th className={`whitespace-nowrap px-4 py-3 ${align === 'right' ? 'text-right' : ''}`}>
+      <div className={`inline-flex items-center gap-1 ${align === 'right' ? 'flex-row-reverse' : ''}`}>
+        <span>{label}</span>
+        {col && <ColumnFilterButton col={col} rows={rows} value={filters.state[col.key]} onChange={(v) => filters.setCol(col.key, v)} />}
+      </div>
+    </th>
+  );
+}
+
+/** Slim bar of dismissible active-filter chips + Clear All (renders nothing when no filter is active). */
+function FilterChipsBar<T>({
+  cols,
+  filters,
+  extras = [],
+  onClearAll,
+}: {
+  cols: ColumnDef<T>[];
+  filters: ReturnType<typeof useColumnFilters>;
+  extras?: { key: string; label: string; onRemove: () => void }[];
+  onClearAll?: () => void;
+}) {
+  const chips = [
+    ...cols
+      .filter((c) => isFilterActive(filters.state[c.key]))
+      .map((c) => ({ key: c.key, label: filterChipText(c, filters.state[c.key] as FilterValue), onRemove: () => filters.setCol(c.key, undefined) })),
+    ...extras,
+  ];
+  if (chips.length === 0) return null;
+  return (
+    <div className="flex flex-wrap items-center gap-2 border-b border-indigo-100 bg-indigo-50/50 px-4 py-2 sm:px-5">
+      {chips.map((chip) => (
+        <span
+          key={chip.key}
+          className="inline-flex max-w-full items-center gap-1 rounded-full border border-indigo-200 bg-white py-1 pl-3 pr-1 text-xs font-medium text-indigo-700"
+        >
+          <span className="truncate">{chip.label}</span>
+          <button
+            type="button"
+            className="rounded-full p-1 text-indigo-400 hover:bg-indigo-100 hover:text-indigo-700"
+            onClick={chip.onRemove}
+            aria-label={`Remove filter ${chip.label}`}
+          >
+            <X className="h-3 w-3" />
+          </button>
+        </span>
+      ))}
+      <ClearFiltersButton onClick={onClearAll ?? filters.clearAll} />
     </div>
   );
+}
+
+/** Mobile (md:hidden) horizontally scrollable row of filter pills — same filters as the table header. */
+function MobileFilterBar<T>({ cols, rows, filters }: { cols: ColumnDef<T>[]; rows: T[]; filters: ReturnType<typeof useColumnFilters> }) {
+  return (
+    <div className="flex gap-2 overflow-x-auto whitespace-nowrap border-b border-slate-200 px-4 py-2.5 [scrollbar-width:none] md:hidden">
+      {cols.map((c) => (
+        <ColumnFilterButton key={c.key} col={c} rows={rows} value={filters.state[c.key]} onChange={(v) => filters.setCol(c.key, v)} variant="pill" />
+      ))}
+    </div>
+  );
+}
+
+/** Text lines describing active filters (for the PDF header). */
+function filterSummary<T>(cols: ColumnDef<T>[], state: FilterState): string[] {
+  return cols.filter((c) => isFilterActive(state[c.key])).map((c) => filterChipText(c, state[c.key] as FilterValue));
 }
 
 /* ------------------------------------------------------------------ */
@@ -1705,26 +2023,11 @@ function PayablesTab({
 
   const [search, setSearch] = useState('');
   const [hidePaid, setHidePaid] = useState(true);
-  const [typeFilter, setTypeFilter] = useState<'all' | 'operational' | 'bank'>('all');
   const [syncing, setSyncing] = useState(false);
   const [showCategories, setShowCategories] = useState(false);
   const [payTarget, setPayTarget] = useState<Payable | null>(null);
   const [editTarget, setEditTarget] = useState<Payable | null>(null);
 
-  // Per-column filters
-  const emptyPf = {
-    from: '',
-    to: '',
-    month: '',
-    state: 'all' as 'all' | 'overdue' | 'due7' | PayableStatus,
-    party: '',
-    category: '',
-    statement: '',
-    min: '',
-    max: '',
-  };
-  const [pf, setPf] = useState(emptyPf);
-  const setPfKey = <K extends keyof typeof emptyPf>(k: K, v: (typeof emptyPf)[K]) => setPf((prev) => ({ ...prev, [k]: v }));
 
   // Reset selections when the company changes.
   useEffect(() => {
@@ -1782,30 +2085,40 @@ function PayablesTab({
   };
 
   const today = todayISO();
-  const visible = useMemo(() => {
+  const payFilters = useColumnFilters();
+
+  const payCols = useMemo<ColumnDef<Payable>[]>(
+    () => [
+      { key: 'due', label: 'Due Date', kind: 'date', get: (p) => p.due_date },
+      {
+        key: 'countdown',
+        label: 'Countdown',
+        kind: 'set',
+        get: (p) => {
+          if (p.status === 'Paid') return 'Settled';
+          const d = daysBetween(today, p.due_date);
+          if (d < 0) return 'Overdue';
+          if (d === 0) return 'Due Today';
+          return d <= 7 ? 'Due ≤ 7 Days' : 'Due > 7 Days';
+        },
+      },
+      { key: 'type', label: 'Type', kind: 'set', get: (p) => (p.is_bank_repayment ? 'Bank Financing' : 'Operational Payable') },
+      { key: 'party', label: 'Payee / Lender', kind: 'set', get: (p) => partyName(p) },
+      { key: 'category', label: 'Category', kind: 'set', get: (p) => categoryName.get(p.category_id ?? '') ?? '— None —' },
+      { key: 'description', label: 'Description', kind: 'set', get: (p) => p.description },
+      { key: 'total', label: 'Total', kind: 'range', get: (p) => p.total_amount },
+      { key: 'outstanding', label: 'Outstanding', kind: 'range', get: (p) => Math.max(0, p.total_amount - p.paid_amount) },
+      { key: 'status', label: 'Status', kind: 'set', get: (p) => p.status },
+    ],
+    [today, partyName, categoryName],
+  );
+  const pc = useMemo(() => Object.fromEntries(payCols.map((c) => [c.key, c])) as Record<string, ColumnDef<Payable>>, [payCols]);
+
+  /** Rows after the global search + "hide paid" toggle (source for the filter value lists). */
+  const baseRows = useMemo(() => {
     const q = search.trim().toLowerCase();
     return payables
       .filter((p) => (hidePaid ? p.status !== 'Paid' : true))
-      .filter((p) => (typeFilter === 'all' ? true : typeFilter === 'bank' ? p.is_bank_repayment : !p.is_bank_repayment))
-      .filter((p) => {
-        // Column filters
-        if (pf.from && p.due_date < pf.from) return false;
-        if (pf.to && p.due_date > pf.to) return false;
-        if (pf.month && p.due_date.slice(0, 7) !== pf.month) return false;
-        if (pf.state !== 'all') {
-          const days = daysBetween(today, p.due_date);
-          if (pf.state === 'overdue' && !(p.status !== 'Paid' && days < 0)) return false;
-          if (pf.state === 'due7' && !(p.status !== 'Paid' && days >= 0 && days <= 7)) return false;
-          if ((pf.state === 'Unpaid' || pf.state === 'Partial' || pf.state === 'Paid') && p.status !== pf.state) return false;
-        }
-        if (pf.party && !partyName(p).toLowerCase().includes(pf.party.trim().toLowerCase())) return false;
-        if (pf.category === '__none' && p.category_id) return false;
-        if (pf.category && pf.category !== '__none' && p.category_id !== pf.category) return false;
-        if (pf.statement && !p.description.toLowerCase().includes(pf.statement.trim().toLowerCase())) return false;
-        if (pf.min !== '' && p.total_amount < num(pf.min)) return false;
-        if (pf.max !== '' && p.total_amount > num(pf.max)) return false;
-        return true;
-      })
       .filter((p) => {
         if (!q) return true;
         const hay = [
@@ -1821,107 +2134,26 @@ function PayablesTab({
           .join(' ')
           .toLowerCase();
         return hay.includes(q);
-      })
-      .sort((a, b) => (a.due_date === b.due_date ? a.id.localeCompare(b.id) : a.due_date < b.due_date ? -1 : 1));
-  }, [payables, hidePaid, typeFilter, search, partyName, categoryName, pf, today]);
+      });
+  }, [payables, hidePaid, search, partyName, categoryName]);
 
-  const activePf = useMemo(() => {
-    const out: string[] = [];
-    if (search.trim()) out.push(`Search: "${search.trim()}"`);
-    if (hidePaid) out.push('Hide paid items');
-    if (pf.from || pf.to) out.push(`Due ${pf.from ? fmtDate(pf.from) : '…'} → ${pf.to ? fmtDate(pf.to) : '…'}`);
-    if (pf.month) out.push(`Month: ${pf.month}`);
-    if (pf.state !== 'all')
-      out.push(`Status: ${pf.state === 'overdue' ? 'Overdue' : pf.state === 'due7' ? 'Due ≤ 7 days' : pf.state}`);
-    if (typeFilter !== 'all') out.push(`Type: ${typeFilter === 'bank' ? 'Bank Financing' : 'Operational'}`);
-    if (pf.party.trim()) out.push(`Payee/Lender: "${pf.party.trim()}"`);
-    if (pf.category) out.push(`Category: ${pf.category === '__none' ? 'None' : categoryName.get(pf.category) ?? ''}`);
-    if (pf.statement.trim()) out.push(`Statement: "${pf.statement.trim()}"`);
-    if (pf.min !== '' || pf.max !== '') out.push(`Amount ${pf.min || '…'} – ${pf.max || '…'}`);
-    return out;
-  }, [pf, typeFilter, search, hidePaid, categoryName]);
+  const visible = useMemo(
+    () =>
+      applyColumnFilters(baseRows, payCols, payFilters.state).sort((a, b) =>
+        a.due_date === b.due_date ? a.id.localeCompare(b.id) : a.due_date < b.due_date ? -1 : 1,
+      ),
+    [baseRows, payCols, payFilters.state],
+  );
 
-  const columnFilterCount =
-    [pf.from, pf.to, pf.month, pf.party.trim(), pf.category, pf.statement.trim(), pf.min, pf.max].filter(Boolean).length +
-    (pf.state !== 'all' ? 1 : 0) +
-    (typeFilter !== 'all' ? 1 : 0);
-  const anyFilter = columnFilterCount > 0 || search.trim() !== '';
+  const searchChip = search.trim() ? [{ key: '__search', label: `Search: "${search.trim()}"`, onRemove: () => setSearch('') }] : [];
   const clearAll = () => {
-    setPf(emptyPf);
-    setTypeFilter('all');
+    payFilters.clearAll();
     setSearch('');
   };
-
-  const payColFilters: (ColFilter | null)[] = [
-    {
-      label: 'Due Date (range / month)',
-      node: (
-        <div className="flex flex-col gap-1">
-          <RangeInputs type="date" from={pf.from} to={pf.to} onFrom={(v) => setPfKey('from', v)} onTo={(v) => setPfKey('to', v)} />
-          <input type="month" className={filterCls} value={pf.month} onChange={(e) => setPfKey('month', e.target.value)} title="Month" />
-        </div>
-      ),
-    },
-    {
-      label: 'Status / Countdown',
-      node: (
-        <select
-          className={filterCls}
-          value={pf.state}
-          onChange={(e) => {
-            const v = e.target.value as typeof pf.state;
-            setPfKey('state', v);
-            if (v === 'Paid') setHidePaid(false);
-          }}
-        >
-          <option value="all">All</option>
-          <option value="overdue">Overdue</option>
-          <option value="due7">Due ≤ 7 days</option>
-          <option value="Unpaid">Unpaid</option>
-          <option value="Partial">Partial</option>
-          <option value="Paid">Paid</option>
-        </select>
-      ),
-    },
-    {
-      label: 'Type',
-      node: (
-        <select className={filterCls} value={typeFilter} onChange={(e) => setTypeFilter(e.target.value as 'all' | 'operational' | 'bank')}>
-          <option value="all">All</option>
-          <option value="operational">Operational</option>
-          <option value="bank">Bank Financing</option>
-        </select>
-      ),
-    },
-    {
-      label: 'Payee / Lender',
-      node: <input className={filterCls} value={pf.party} onChange={(e) => setPfKey('party', e.target.value)} placeholder="Filter…" />,
-    },
-    {
-      label: 'Category',
-      node: (
-        <select className={filterCls} value={pf.category} onChange={(e) => setPfKey('category', e.target.value)}>
-          <option value="">All</option>
-          <option value="__none">— None —</option>
-          {categories.map((c) => (
-            <option key={c.id} value={c.id}>
-              {c.name}
-            </option>
-          ))}
-        </select>
-      ),
-    },
-    {
-      label: 'Statement',
-      node: <input className={filterCls} value={pf.statement} onChange={(e) => setPfKey('statement', e.target.value)} placeholder="Filter…" />,
-    },
-    {
-      label: 'Total Amount (min / max)',
-      node: <RangeInputs type="number" from={pf.min} to={pf.max} onFrom={(v) => setPfKey('min', v)} onTo={(v) => setPfKey('max', v)} />,
-    },
-    null,
-    null,
-    null,
+  const activePf = [
+    ...(hidePaid ? ['Hide paid items'] : []),
+    ...(search.trim() ? [`Search: "${search.trim()}"`] : []),
+    ...filterSummary(payCols, payFilters.state),
   ];
 
   const exportRows = (): Cell[][] =>
@@ -2158,7 +2390,6 @@ function PayablesTab({
                 Sync {unsyncedDrawdowns.length} bank repayment{unsyncedDrawdowns.length === 1 ? '' : 's'}
               </button>
             )}
-            {anyFilter && <ClearFiltersButton onClick={clearAll} />}
             <ExportButtons onExcel={onExcel} onPdf={onPdf} count={visible.length} />
             <div className="relative w-full sm:w-64">
               <Search className="pointer-events-none absolute left-2.5 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
@@ -2170,24 +2401,24 @@ function PayablesTab({
             </label>
           </div>
         </div>
-        <MobileFilterPanel filters={payColFilters} activeCount={columnFilterCount} />
+        <FilterChipsBar cols={payCols} filters={payFilters} extras={searchChip} onClearAll={clearAll} />
+        <MobileFilterBar cols={payCols} rows={baseRows} filters={payFilters} />
         <div className="hidden overflow-x-auto md:block">
           <table className="min-w-full divide-y divide-slate-200 text-sm">
             <thead className="bg-slate-50 text-left text-xs font-semibold uppercase tracking-wide text-slate-500">
               <tr>
-                <th className="px-4 py-3">Due Date</th>
-                <th className="px-4 py-3">Countdown</th>
-                <th className="px-4 py-3">Type</th>
-                <th className="px-4 py-3">Payee / Lender</th>
-                <th className="px-4 py-3">Category</th>
-                <th className="px-4 py-3">Description</th>
-                <th className="px-4 py-3 text-right">Total</th>
+                <FilterTh label="Due Date" col={pc.due} rows={baseRows} filters={payFilters} />
+                <FilterTh label="Countdown" col={pc.countdown} rows={baseRows} filters={payFilters} />
+                <FilterTh label="Type" col={pc.type} rows={baseRows} filters={payFilters} />
+                <FilterTh label="Payee / Lender" col={pc.party} rows={baseRows} filters={payFilters} />
+                <FilterTh label="Category" col={pc.category} rows={baseRows} filters={payFilters} />
+                <FilterTh label="Description" col={pc.description} rows={baseRows} filters={payFilters} />
+                <FilterTh label="Total" col={pc.total} rows={baseRows} filters={payFilters} align="right" />
                 <th className="px-4 py-3 text-right">Paid</th>
-                <th className="px-4 py-3 text-right">Outstanding</th>
-                <th className="px-4 py-3">Status</th>
+                <FilterTh label="Outstanding" col={pc.outstanding} rows={baseRows} filters={payFilters} align="right" />
+                <FilterTh label="Status" col={pc.status} rows={baseRows} filters={payFilters} />
                 {canWrite && <th className="px-4 py-3 text-right">Actions</th>}
               </tr>
-              <FilterRow filters={canWrite ? [...payColFilters, null] : payColFilters} />
             </thead>
             <tbody className="divide-y divide-slate-100">
               {visible.length === 0 ? (
@@ -2963,26 +3194,18 @@ function FacilitiesTab({
   notify: Notify;
   companyName: string;
 }) {
-  // Drawdown column filters (the lender filter doubles as the "click a lender row" filter)
-  const emptyDf = {
-    lender: '',
-    grantFrom: '',
-    grantTo: '',
-    repFrom: '',
-    repTo: '',
-    status: 'all' as 'all' | 'active' | 'repaid',
-    min: '',
-    max: '',
+  // Column filters (the drawdown "Lender" filter doubles as the "click a lender row" filter)
+  const facFilters = useColumnFilters();
+  const ddFilters = useColumnFilters();
+  const lenderFilter = ddFilters.state.lender;
+  const selectedFacility =
+    lenderFilter && lenderFilter.kind === 'set' && lenderFilter.values.length === 1
+      ? facilities.find((f) => f.lender_name === lenderFilter.values[0])?.id ?? null
+      : null;
+  const setSelectedFacility = (id: string | null) => {
+    const f = id ? facilities.find((x) => x.id === id) : undefined;
+    ddFilters.setCol('lender', f ? { kind: 'set', values: [f.lender_name] } : undefined);
   };
-  const [df, setDf] = useState(emptyDf);
-  const setDfKey = <K extends keyof typeof emptyDf>(k: K, v: (typeof emptyDf)[K]) => setDf((prev) => ({ ...prev, [k]: v }));
-  const selectedFacility = df.lender || null;
-  const setSelectedFacility = (id: string | null) => setDf((prev) => ({ ...prev, lender: id ?? '' }));
-
-  // Facility summary column filters
-  const emptyFf = { name: '', currency: '', minAvail: '' };
-  const [ff, setFf] = useState(emptyFf);
-  const setFfKey = <K extends keyof typeof emptyFf>(k: K, v: (typeof emptyFf)[K]) => setFf((prev) => ({ ...prev, [k]: v }));
 
   const [showAddFacility, setShowAddFacility] = useState(false);
   const [deductionTarget, setDeductionTarget] = useState<Drawdown | null>(null);
@@ -3003,8 +3226,8 @@ function FacilitiesTab({
   const [busyId, setBusyId] = useState<string | null>(null);
 
   useEffect(() => {
-    setDf(emptyDf);
-    setFf(emptyFf);
+    facFilters.clearAll();
+    ddFilters.clearAll();
     setFacilityId('');
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [companyId]);
@@ -3037,69 +3260,40 @@ function FacilitiesTab({
     return map;
   }, [payables]);
 
+  const ddStatus = (d: Drawdown) => (d.is_repaid ? 'Repaid' : d.repaid_amount > 0 ? 'Partially Repaid' : 'Active');
+  const ddCols = useMemo<ColumnDef<Drawdown>[]>(
+    () => [
+      { key: 'lender', label: 'Lender', kind: 'set', get: (d) => facilityById.get(d.facility_id)?.lender_name ?? '—' },
+      { key: 'grant', label: 'Grant Date', kind: 'date', get: (d) => d.grant_date },
+      { key: 'principal', label: 'Principal', kind: 'range', get: (d) => d.principal_amount },
+      { key: 'repDate', label: 'Repayment Date', kind: 'date', get: (d) => d.repayment_date },
+      { key: 'remaining', label: 'Remaining Balance', kind: 'range', get: (d) => drawdownRemaining(d) },
+      { key: 'status', label: 'Status', kind: 'set', get: ddStatus },
+    ],
+    [facilityById],
+  );
+  const dc = useMemo(() => Object.fromEntries(ddCols.map((c) => [c.key, c])) as Record<string, ColumnDef<Drawdown>>, [ddCols]);
   const visibleDrawdowns = useMemo(
     () =>
-      drawdowns
-        .filter((d) => (df.lender ? d.facility_id === df.lender : true))
-        .filter((d) => {
-          if (df.grantFrom && d.grant_date < df.grantFrom) return false;
-          if (df.grantTo && d.grant_date > df.grantTo) return false;
-          if (df.repFrom && d.repayment_date < df.repFrom) return false;
-          if (df.repTo && d.repayment_date > df.repTo) return false;
-          if (df.status === 'active' && d.is_repaid) return false;
-          if (df.status === 'repaid' && !d.is_repaid) return false;
-          if (df.min !== '' && d.principal_amount < num(df.min)) return false;
-          if (df.max !== '' && d.principal_amount > num(df.max)) return false;
-          return true;
-        })
-        .sort((a, b) => (a.repayment_date < b.repayment_date ? -1 : a.repayment_date > b.repayment_date ? 1 : 0)),
-    [drawdowns, df],
+      applyColumnFilters(drawdowns, ddCols, ddFilters.state).sort((a, b) =>
+        a.repayment_date < b.repayment_date ? -1 : a.repayment_date > b.repayment_date ? 1 : 0,
+      ),
+    [drawdowns, ddCols, ddFilters.state],
   );
 
-  const visibleFacilities = useMemo(
-    () =>
-      facilities.filter((f) => {
-        if (ff.name.trim() && !f.lender_name.toLowerCase().includes(ff.name.trim().toLowerCase())) return false;
-        if (ff.currency && f.currency !== ff.currency) return false;
-        if (ff.minAvail !== '' && f.total_limit - (utilizedByFacility.get(f.id) ?? 0) < num(ff.minAvail)) return false;
-        return true;
-      }),
-    [facilities, ff, utilizedByFacility],
+  const facCols = useMemo<ColumnDef<Facility>[]>(
+    () => [
+      { key: 'lender', label: 'Lender', kind: 'set', get: (f) => f.lender_name },
+      { key: 'currency', label: 'Currency', kind: 'set', get: (f) => f.currency },
+      { key: 'limit', label: 'General Limit', kind: 'range', get: (f) => f.total_limit },
+      { key: 'available', label: 'Available Balance', kind: 'range', get: (f) => f.total_limit - (utilizedByFacility.get(f.id) ?? 0) },
+    ],
+    [utilizedByFacility],
   );
+  const fc = useMemo(() => Object.fromEntries(facCols.map((c) => [c.key, c])) as Record<string, ColumnDef<Facility>>, [facCols]);
+  const visibleFacilities = useMemo(() => applyColumnFilters(facilities, facCols, facFilters.state), [facilities, facCols, facFilters.state]);
 
-  /* ---- Facility summary: filters & export ---- */
-  const ffCount = [ff.name.trim(), ff.currency, ff.minAvail].filter(Boolean).length;
-  const ffSummary = [
-    ...(ff.name.trim() ? [`Lender: "${ff.name.trim()}"`] : []),
-    ...(ff.currency ? [`Currency: ${ff.currency}`] : []),
-    ...(ff.minAvail !== '' ? [`Min available: ${ff.minAvail}`] : []),
-  ];
-  const facColFilters: (ColFilter | null)[] = [
-    { label: 'Lender Name', node: <input className={filterCls} value={ff.name} onChange={(e) => setFfKey('name', e.target.value)} placeholder="Filter…" /> },
-    {
-      label: 'Currency',
-      node: (
-        <select className={filterCls} value={ff.currency} onChange={(e) => setFfKey('currency', e.target.value)}>
-          <option value="">All currencies</option>
-          {CURRENCIES.map((c) => (
-            <option key={c} value={c}>
-              {c}
-            </option>
-          ))}
-        </select>
-      ),
-    },
-    null,
-    {
-      label: 'Min Available Balance',
-      node: (
-        <input type="number" step="any" className={filterCls} value={ff.minAvail} onChange={(e) => setFfKey('minAvail', e.target.value)} placeholder="Min" />
-      ),
-    },
-    null,
-    null,
-    null,
-  ];
+  /* ---- Facility summary export ---- */
   const facHeaders = ['Lender', 'Currency', 'General Limit', 'Active Utilized', 'Available Balance', 'Utilization %', 'Outstanding Repayments', 'Admin Fee %', 'Total Profit Margin'];
   const facRows = (): Cell[][] =>
     visibleFacilities.map((f) => {
@@ -3122,7 +3316,7 @@ function FacilitiesTab({
     const ok = exportPDF({
       title: 'Credit Facilities Summary',
       company: companyName,
-      filters: ffSummary,
+      filters: filterSummary(facCols, facFilters.state),
       headers: facHeaders,
       rows: facRows(),
       numericCols: [2, 3, 4, 6, 8],
@@ -3137,60 +3331,7 @@ function FacilitiesTab({
     if (!ok) notify('Pop-up blocked. Please allow pop-ups for this site to export PDF.', 'error');
   };
 
-  /* ---- Drawdowns: filters & export ---- */
-  const dfCount =
-    [df.lender, df.grantFrom, df.grantTo, df.repFrom, df.repTo, df.min, df.max].filter(Boolean).length + (df.status !== 'all' ? 1 : 0);
-  const dfSummary = [
-    ...(df.lender ? [`Lender: ${facilities.find((f) => f.id === df.lender)?.lender_name ?? ''}`] : []),
-    ...(df.grantFrom || df.grantTo ? [`Grant ${df.grantFrom ? fmtDate(df.grantFrom) : '…'} → ${df.grantTo ? fmtDate(df.grantTo) : '…'}`] : []),
-    ...(df.repFrom || df.repTo ? [`Repayment ${df.repFrom ? fmtDate(df.repFrom) : '…'} → ${df.repTo ? fmtDate(df.repTo) : '…'}`] : []),
-    ...(df.status !== 'all' ? [`Status: ${df.status === 'active' ? 'Active' : 'Repaid'}`] : []),
-    ...(df.min !== '' || df.max !== '' ? [`Principal ${df.min || '…'} – ${df.max || '…'}`] : []),
-  ];
-  const ddColFilters: (ColFilter | null)[] = [
-    {
-      label: 'Lender',
-      node: (
-        <select className={filterCls} value={df.lender} onChange={(e) => setDfKey('lender', e.target.value)}>
-          <option value="">All lenders</option>
-          {facilities.map((f) => (
-            <option key={f.id} value={f.id}>
-              {f.lender_name}
-            </option>
-          ))}
-        </select>
-      ),
-    },
-    {
-      label: 'Grant Date (from / to)',
-      node: <RangeInputs type="date" from={df.grantFrom} to={df.grantTo} onFrom={(v) => setDfKey('grantFrom', v)} onTo={(v) => setDfKey('grantTo', v)} />,
-    },
-    {
-      label: 'Principal (min / max)',
-      node: <RangeInputs type="number" from={df.min} to={df.max} onFrom={(v) => setDfKey('min', v)} onTo={(v) => setDfKey('max', v)} />,
-    },
-    null,
-    null,
-    {
-      label: 'Repayment Date (from / to)',
-      node: <RangeInputs type="date" from={df.repFrom} to={df.repTo} onFrom={(v) => setDfKey('repFrom', v)} onTo={(v) => setDfKey('repTo', v)} />,
-    },
-    null,
-    null,
-    null,
-    null,
-    null,
-    {
-      label: 'Status',
-      node: (
-        <select className={filterCls} value={df.status} onChange={(e) => setDfKey('status', e.target.value as typeof df.status)}>
-          <option value="all">All</option>
-          <option value="active">Active</option>
-          <option value="repaid">Repaid</option>
-        </select>
-      ),
-    },
-  ];
+  /* ---- Drawdowns export ---- */
   const ddHeaders = [
     'Lender',
     'Currency',
@@ -3226,7 +3367,7 @@ function FacilitiesTab({
         round2(drawdownRemaining(d)),
         round2(d.repayment_amount - d.principal_amount),
         round2(drawdownUtilized(d)),
-        d.is_repaid ? 'Repaid' : d.repaid_amount > 0 ? 'Partially Repaid' : 'Active',
+        ddStatus(d),
         d.notes,
       ];
     });
@@ -3237,7 +3378,7 @@ function FacilitiesTab({
     const ok = exportPDF({
       title: 'Facility Drawdowns',
       company: companyName,
-      filters: dfSummary,
+      filters: filterSummary(ddCols, ddFilters.state),
       headers: ddHeaders,
       rows: ddRows(),
       numericCols: [3, 7, 8, 9, 10, 11],
@@ -3447,7 +3588,6 @@ function FacilitiesTab({
             <Landmark className="h-4 w-4 text-emerald-600" /> Lender Summary
           </h2>
           <div className="flex w-full flex-col gap-2 sm:w-auto sm:flex-row sm:flex-wrap sm:items-center">
-            {ffCount > 0 && <ClearFiltersButton onClick={() => setFf(emptyFf)} />}
             <ExportButtons onExcel={facExcel} onPdf={facPdf} count={visibleFacilities.length} />
             {canWrite && (
               <button type="button" className={btnPrimary} onClick={() => setShowAddFacility(true)}>
@@ -3456,25 +3596,26 @@ function FacilitiesTab({
             )}
           </div>
         </div>
-        <MobileFilterPanel filters={facColFilters} activeCount={ffCount} />
+        <FilterChipsBar cols={facCols} filters={facFilters} />
+        <MobileFilterBar cols={facCols} rows={facilities} filters={facFilters} />
         <div className="hidden overflow-x-auto md:block">
           <table className="min-w-full divide-y divide-slate-200 text-sm">
             <thead className="bg-slate-50 text-left text-xs font-semibold uppercase tracking-wide text-slate-500">
               <tr>
-                <th className="px-4 py-3">Lender</th>
-                <th className="px-4 py-3 text-right">General Limit</th>
+                <FilterTh label="Lender" col={fc.lender} rows={facilities} filters={facFilters} />
+                <FilterTh label="Currency" col={fc.currency} rows={facilities} filters={facFilters} />
+                <FilterTh label="General Limit" col={fc.limit} rows={facilities} filters={facFilters} align="right" />
                 <th className="px-4 py-3 text-right">Active Utilized</th>
-                <th className="px-4 py-3 text-right">Available Balance</th>
+                <FilterTh label="Available Balance" col={fc.available} rows={facilities} filters={facFilters} align="right" />
                 <th className="px-4 py-3 text-right">Outstanding Repayments</th>
                 <th className="px-4 py-3 text-right">Admin Fee %</th>
                 <th className="px-4 py-3 text-right">Total Profit Margin</th>
                 {canWrite && <th className="px-4 py-3" />}
               </tr>
-              <FilterRow filters={canWrite ? [...facColFilters, null] : facColFilters} />
             </thead>
             <tbody className="divide-y divide-slate-100">
               {visibleFacilities.length === 0 ? (
-                <EmptyRow colSpan={canWrite ? 8 : 7} text={facilities.length === 0 ? 'No credit facilities yet.' : 'No facilities match the filters.'} />
+                <EmptyRow colSpan={canWrite ? 9 : 8} text={facilities.length === 0 ? 'No credit facilities yet.' : 'No facilities match the filters.'} />
               ) : (
                 visibleFacilities.map((f) => {
                   const utilized = utilizedByFacility.get(f.id) ?? 0;
@@ -3496,6 +3637,9 @@ function FacilitiesTab({
                         <div className="mt-1.5 h-2 w-full overflow-hidden rounded-full bg-slate-200">
                           <div className={`h-full rounded-full ${barColor}`} style={{ width: `${pct}%` }} />
                         </div>
+                      </td>
+                      <td className="px-4 py-3">
+                        <span className="rounded bg-slate-100 px-1.5 py-0.5 text-xs font-semibold text-slate-600">{f.currency}</span>
                       </td>
                       <td className="whitespace-nowrap px-4 py-3 text-right">{fmtMoney(f.total_limit, f.currency)}</td>
                       <td className="whitespace-nowrap px-4 py-3 text-right text-amber-700">{fmtMoney(utilized, f.currency)}</td>
@@ -3715,34 +3859,33 @@ function FacilitiesTab({
             <span className="text-slate-400">({visibleDrawdowns.length})</span>
           </h2>
           <div className="flex w-full flex-col gap-2 sm:w-auto sm:flex-row sm:items-center">
-            {dfCount > 0 && <ClearFiltersButton onClick={() => setDf(emptyDf)} />}
             <ExportButtons onExcel={ddExcel} onPdf={ddPdf} count={visibleDrawdowns.length} />
           </div>
         </div>
-        <MobileFilterPanel filters={ddColFilters} activeCount={dfCount} />
+        <FilterChipsBar cols={ddCols} filters={ddFilters} />
+        <MobileFilterBar cols={ddCols} rows={drawdowns} filters={ddFilters} />
         <div className="hidden overflow-x-auto md:block">
           <table className="min-w-full divide-y divide-slate-200 text-sm">
             <thead className="bg-slate-50 text-left text-xs font-semibold uppercase tracking-wide text-slate-500">
               <tr>
-                <th className="px-4 py-3">Lender</th>
-                <th className="px-4 py-3">Grant Date</th>
-                <th className="px-4 py-3 text-right">Principal</th>
+                <FilterTh label="Lender" col={dc.lender} rows={drawdowns} filters={ddFilters} />
+                <FilterTh label="Grant Date" col={dc.grant} rows={drawdowns} filters={ddFilters} />
+                <FilterTh label="Principal" col={dc.principal} rows={drawdowns} filters={ddFilters} align="right" />
                 <th className="px-4 py-3 text-right">Rate</th>
                 <th className="px-4 py-3 text-right">Duration</th>
-                <th className="px-4 py-3">Repayment Date</th>
+                <FilterTh label="Repayment Date" col={dc.repDate} rows={drawdowns} filters={ddFilters} />
                 <th className="px-4 py-3 text-right">Repayment Value</th>
                 <th className="px-4 py-3 text-right">Paid So Far</th>
-                <th className="px-4 py-3 text-right">Remaining Balance</th>
+                <FilterTh label="Remaining Balance" col={dc.remaining} rows={drawdowns} filters={ddFilters} align="right" />
                 <th className="px-4 py-3 text-right">Profit Margin</th>
                 <th className="px-4 py-3 text-right">Utilized</th>
-                <th className="px-4 py-3">Status</th>
+                <FilterTh label="Status" col={dc.status} rows={drawdowns} filters={ddFilters} />
                 {canWrite && <th className="px-4 py-3 text-right">Actions</th>}
               </tr>
-              <FilterRow filters={canWrite ? [...ddColFilters, null] : ddColFilters} />
             </thead>
             <tbody className="divide-y divide-slate-100">
               {visibleDrawdowns.length === 0 ? (
-                <EmptyRow colSpan={canWrite ? 13 : 12} text="No drawdowns to display." />
+                <EmptyRow colSpan={canWrite ? 13 : 12} text={drawdowns.length === 0 ? 'No drawdowns yet.' : 'No drawdowns match the filters.'} />
               ) : (
                 visibleDrawdowns.map((d) => {
                   const f = facilityById.get(d.facility_id);
