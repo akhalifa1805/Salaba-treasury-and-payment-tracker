@@ -349,14 +349,14 @@ async function insertBankRepaymentPayable(
 /* ------------------------------------------------------------------ */
 
 const inputCls =
-  'w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-800 shadow-sm outline-none transition focus:border-emerald-500 focus:ring-2 focus:ring-emerald-500/20 disabled:cursor-not-allowed disabled:bg-slate-100';
+  'w-full rounded-lg border border-slate-300 bg-white px-3 py-2.5 text-base text-slate-800 shadow-sm sm:py-2 sm:text-sm outline-none transition focus:border-emerald-500 focus:ring-2 focus:ring-emerald-500/20 disabled:cursor-not-allowed disabled:bg-slate-100';
 const labelCls = 'mb-1 block text-xs font-semibold uppercase tracking-wide text-slate-500';
 const btnPrimary =
-  'inline-flex items-center justify-center gap-2 rounded-lg bg-emerald-600 px-4 py-2 text-sm font-semibold text-white shadow-sm transition hover:bg-emerald-700 disabled:cursor-not-allowed disabled:opacity-50';
+  'inline-flex items-center justify-center gap-2 rounded-lg bg-emerald-600 px-4 py-2.5 text-sm font-semibold text-white shadow-sm transition hover:bg-emerald-700 sm:py-2 disabled:cursor-not-allowed disabled:opacity-50';
 const btnSecondary =
-  'inline-flex items-center justify-center gap-2 rounded-lg border border-slate-300 bg-white px-4 py-2 text-sm font-medium text-slate-700 shadow-sm transition hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50';
+  'inline-flex items-center justify-center gap-2 rounded-lg border border-slate-300 bg-white px-4 py-2.5 text-sm font-medium text-slate-700 shadow-sm sm:py-2 transition hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50';
 const btnDangerGhost =
-  'inline-flex items-center justify-center rounded-md p-1.5 text-slate-400 transition hover:bg-red-50 hover:text-red-600 disabled:cursor-not-allowed disabled:opacity-40';
+  'inline-flex items-center justify-center rounded-md p-2 text-slate-400 transition hover:bg-red-50 sm:p-1.5 hover:text-red-600 disabled:cursor-not-allowed disabled:opacity-40';
 
 function Modal({
   title,
@@ -381,23 +381,23 @@ function Modal({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-start justify-center overflow-y-auto bg-slate-900/50 p-4 backdrop-blur-sm sm:items-center"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-2 backdrop-blur-sm sm:p-4"
       onMouseDown={onClose}
     >
       <div
-        className={`w-full ${wide ? 'max-w-4xl' : 'max-w-md'} rounded-2xl bg-white shadow-2xl`}
+        className={`flex max-h-[90vh] w-full flex-col ${wide ? 'max-w-4xl' : 'max-w-md'} rounded-2xl bg-white shadow-2xl`}
         onMouseDown={(e) => e.stopPropagation()}
       >
-        <div className="flex items-center justify-between border-b border-slate-200 px-5 py-4">
-          <h3 className="flex items-center gap-2 text-base font-semibold text-slate-800">
+        <div className="flex shrink-0 items-center justify-between gap-2 border-b border-slate-200 px-4 py-3 sm:px-5 sm:py-4">
+          <h3 className="flex min-w-0 items-center gap-2 text-base font-semibold text-slate-800">
             {icon}
             {title}
           </h3>
-          <button type="button" onClick={onClose} className="rounded-md p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700">
+          <button type="button" onClick={onClose} className="shrink-0 rounded-md p-2 text-slate-400 hover:bg-slate-100 hover:text-slate-700 sm:p-1" aria-label="Close">
             <X className="h-5 w-5" />
           </button>
         </div>
-        <div className="px-5 py-4">{children}</div>
+        <div className="overflow-y-auto overscroll-contain px-4 py-4 sm:px-5">{children}</div>
       </div>
     </div>
   );
@@ -845,19 +845,19 @@ function Dashboard({
     <div className="flex min-h-screen flex-col bg-slate-50 text-slate-800">
       {/* Header */}
       <header className="sticky top-0 z-30 border-b border-slate-200 bg-white/90 backdrop-blur">
-        <div className="mx-auto flex w-full flex-wrap items-center justify-between gap-3 px-4 py-3">
-          <div className="flex items-center gap-3">
-            <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-emerald-600 text-white">
+        <div className="flex w-full flex-wrap items-center justify-between gap-3 px-4 py-3 sm:px-6">
+          <div className="flex min-w-0 items-center gap-3">
+            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-emerald-600 text-white">
               <Landmark className="h-5 w-5" />
             </div>
-            <div>
-              <h1 className="text-base font-bold leading-tight text-slate-800">Salaba Treasury &amp; Payments Tracker</h1>
-              <p className="text-xs text-slate-500">{currentCompany ? currentCompany.name : 'No company selected'}</p>
+            <div className="min-w-0">
+              <h1 className="truncate text-sm font-bold leading-tight text-slate-800 sm:text-base">Salaba Treasury &amp; Payments Tracker</h1>
+              <p className="truncate text-xs text-slate-500">{currentCompany ? currentCompany.name : 'No company selected'}</p>
             </div>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2">
-            <div className="relative">
+          <div className="flex w-full flex-wrap items-center gap-2 sm:w-auto">
+            <div className="relative min-w-0 flex-1 sm:w-64 sm:flex-none">
               <Building2 className="pointer-events-none absolute left-2.5 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
               <select
                 className={`${inputCls} appearance-none pl-8 pr-8`}
@@ -888,7 +888,7 @@ function Dashboard({
             )}
 
             <div className="hidden text-right sm:block">
-              <p className="text-sm font-medium leading-tight">{profile.full_name || profile.email}</p>
+              <p className="max-w-[180px] truncate text-sm font-medium leading-tight">{profile.full_name || profile.email}</p>
               <p className="text-xs text-slate-500">{profile.role}</p>
             </div>
             <button type="button" className={btnSecondary} onClick={() => void supabase.auth.signOut()} title="Sign out">
@@ -898,7 +898,7 @@ function Dashboard({
         </div>
       </header>
 
-      <main className="mx-auto w-full w-full flex-1 px-4 py-6">
+      <main className="w-full flex-1 px-4 py-4 sm:px-6 sm:py-6">
         {!companyId ? (
           <div className="rounded-2xl border border-amber-200 bg-amber-50 p-6 text-center text-sm text-amber-800">
             {isAdmin
@@ -924,7 +924,7 @@ function Dashboard({
               payeeName={payeeNameMap}
             />
 
-            <div className="mb-4 mt-6 flex gap-1 border-b border-slate-200">
+            <div className="-mx-4 mb-4 mt-6 flex gap-1 overflow-x-auto whitespace-nowrap border-b border-slate-200 px-4 [scrollbar-width:none] sm:mx-0 sm:px-0">
               <TabButton active={tab === 'payables'} onClick={() => setTab('payables')} icon={<Wallet className="h-4 w-4" />}>
                 All Payments &amp; Bank Repayments
               </TabButton>
@@ -979,7 +979,7 @@ function Dashboard({
 
       {toast && (
         <div
-          className={`fixed bottom-5 right-5 z-[60] flex max-w-sm items-start gap-2 rounded-xl px-4 py-3 text-sm text-white shadow-xl ${
+          className={`fixed bottom-4 left-4 right-4 z-[60] flex items-start gap-2 sm:bottom-5 sm:left-auto sm:right-5 sm:max-w-sm rounded-xl px-4 py-3 text-sm text-white shadow-xl ${
             toast.kind === 'error' ? 'bg-red-600' : 'bg-emerald-600'
           }`}
         >
@@ -1009,7 +1009,7 @@ function TabButton({
     <button
       type="button"
       onClick={onClick}
-      className={`-mb-px inline-flex items-center gap-2 border-b-2 px-4 py-2.5 text-sm font-semibold transition ${
+      className={`-mb-px inline-flex shrink-0 items-center gap-2 whitespace-nowrap border-b-2 px-4 py-3 text-sm sm:py-2.5 font-semibold transition ${
         active ? 'border-emerald-600 text-emerald-700' : 'border-transparent text-slate-500 hover:text-slate-700'
       }`}
     >
@@ -1044,7 +1044,7 @@ function KpiBar({
           <p className="text-xs font-semibold uppercase tracking-wide text-slate-500">Available Credit Facilities</p>
           <Landmark className="h-5 w-5 text-emerald-600" />
         </div>
-        <p className="mt-2 text-2xl font-bold text-slate-800">{fmtMoney(availableCredit, 'SAR')}</p>
+        <p className="mt-2 break-words text-xl font-bold sm:text-2xl text-slate-800">{fmtMoney(availableCredit, 'SAR')}</p>
         <p className="mt-1 text-xs text-slate-500">Across all lenders (SAR equivalent)</p>
       </div>
 
@@ -1053,7 +1053,7 @@ function KpiBar({
           <p className="text-xs font-semibold uppercase tracking-wide text-slate-500">Payables Due ≤ 30 Days</p>
           <CalendarClock className="h-5 w-5 text-amber-500" />
         </div>
-        <p className="mt-2 text-2xl font-bold text-slate-800">{fmtMoney(upcoming, 'SAR')}</p>
+        <p className="mt-2 break-words text-xl font-bold sm:text-2xl text-slate-800">{fmtMoney(upcoming, 'SAR')}</p>
         <p className="mt-1 text-xs text-slate-500">
           {dueCount} item{dueCount === 1 ? '' : 's'} outstanding
           {overdueCount > 0 && <span className="font-semibold text-red-600"> · {overdueCount} overdue</span>}
@@ -1071,7 +1071,7 @@ function KpiBar({
           </p>
           {surplus ? <TrendingUp className="h-5 w-5 text-emerald-600" /> : <TrendingDown className="h-5 w-5 text-red-600" />}
         </div>
-        <p className={`mt-2 text-2xl font-bold ${surplus ? 'text-emerald-700' : 'text-red-700'}`}>
+        <p className={`mt-2 break-words text-xl font-bold sm:text-2xl ${surplus ? 'text-emerald-700' : 'text-red-700'}`}>
           {surplus ? '+' : '−'}
           {fmtMoney(Math.abs(coverage), 'SAR')}
         </p>
@@ -1636,11 +1636,11 @@ function PayablesTab({
   return (
     <div className="space-y-6">
       {canWrite && (
-        <form onSubmit={submit} className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
+        <form onSubmit={submit} className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm sm:p-5">
           <h2 className="mb-4 flex items-center gap-2 text-sm font-bold text-slate-700">
             <Plus className="h-4 w-4 text-emerald-600" /> New Payable
           </h2>
-          <div className="grid gap-4 md:grid-cols-2 lg:grid-cols-4">
+          <div className="grid grid-cols-1 gap-4 md:grid-cols-2 lg:grid-cols-4">
             <div>
               <label className={labelCls}>Payee</label>
               <PayeeCombobox
@@ -1685,7 +1685,7 @@ function PayablesTab({
                   placeholder="0.00"
                   required
                 />
-                <select className={`${inputCls} w-24`} value={currency} onChange={(e) => setCurrency(e.target.value as Currency)}>
+                <select className={`${inputCls} w-24 shrink-0`} value={currency} onChange={(e) => setCurrency(e.target.value as Currency)}>
                   {CURRENCIES.map((c) => (
                     <option key={c} value={c}>
                       {c}
@@ -1729,33 +1729,33 @@ function PayablesTab({
       )}
 
       <div className="rounded-2xl border border-slate-200 bg-white shadow-sm">
-        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 px-5 py-3">
+        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 px-4 py-3 sm:px-5">
           <h2 className="flex items-center gap-2 text-sm font-bold text-slate-700">
             <Wallet className="h-4 w-4 text-emerald-600" /> All Payments &amp; Bank Repayments ({visible.length})
           </h2>
-          <div className="flex flex-wrap items-center gap-3">
+          <div className="flex w-full flex-col gap-3 sm:w-auto sm:flex-row sm:flex-wrap sm:items-center">
             {canWrite && unsyncedDrawdowns.length > 0 && (
               <button type="button" className={btnSecondary} onClick={() => void syncBankRepayments()} disabled={syncing}>
                 {syncing ? <Loader2 className="h-4 w-4 animate-spin" /> : <RefreshCw className="h-4 w-4" />}
                 Sync {unsyncedDrawdowns.length} bank repayment{unsyncedDrawdowns.length === 1 ? '' : 's'}
               </button>
             )}
-            <select className={`${inputCls} w-48`} value={typeFilter} onChange={(e) => setTypeFilter(e.target.value as 'all' | 'operational' | 'bank')}>
+            <select className={`${inputCls} sm:w-48`} value={typeFilter} onChange={(e) => setTypeFilter(e.target.value as 'all' | 'operational' | 'bank')}>
               <option value="all">All obligations</option>
               <option value="operational">Operational payables</option>
               <option value="bank">Bank financing</option>
             </select>
-            <div className="relative">
+            <div className="relative w-full sm:w-64">
               <Search className="pointer-events-none absolute left-2.5 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
-              <input className={`${inputCls} w-64 pl-8`} placeholder="Search payee, category, description…" value={search} onChange={(e) => setSearch(e.target.value)} />
+              <input className={`${inputCls} pl-8`} placeholder="Search payee, category, description…" value={search} onChange={(e) => setSearch(e.target.value)} />
             </div>
-            <label className="flex cursor-pointer items-center gap-2 text-sm text-slate-600">
-              <input type="checkbox" className="h-4 w-4 accent-emerald-600" checked={hidePaid} onChange={(e) => setHidePaid(e.target.checked)} />
+            <label className="flex min-h-[40px] cursor-pointer items-center gap-2 text-sm text-slate-600">
+              <input type="checkbox" className="h-5 w-5 accent-emerald-600 sm:h-4 sm:w-4" checked={hidePaid} onChange={(e) => setHidePaid(e.target.checked)} />
               <Filter className="h-3.5 w-3.5" /> Hide Paid Items (Unpaid/Partial Only)
             </label>
           </div>
         </div>
-        <div className="overflow-x-auto">
+        <div className="hidden overflow-x-auto md:block">
           <table className="min-w-full divide-y divide-slate-200 text-sm">
             <thead className="bg-slate-50 text-left text-xs font-semibold uppercase tracking-wide text-slate-500">
               <tr>
@@ -1833,6 +1833,73 @@ function PayablesTab({
               )}
             </tbody>
           </table>
+        </div>
+
+        {/* Mobile: payment cards */}
+        <div className="divide-y divide-slate-100 md:hidden">
+          {visible.length === 0 ? (
+            <p className="px-4 py-10 text-center text-sm text-slate-400">No obligations to display.</p>
+          ) : (
+            visible.map((p) => {
+              const outstanding = Math.max(0, p.total_amount - p.paid_amount);
+              const category = categoryName.get(p.category_id ?? '');
+              return (
+                <div key={p.id} className="space-y-3 px-4 py-4">
+                  <div className="flex items-start justify-between gap-2">
+                    <div>
+                      <p className="text-xs font-semibold uppercase tracking-wide text-slate-500">Due</p>
+                      <p className="text-sm font-bold text-slate-800">{fmtDate(p.due_date)}</p>
+                    </div>
+                    <CountdownBadge dueDate={p.due_date} status={p.status} />
+                  </div>
+                  <div className="flex items-start justify-between gap-2">
+                    <p className="min-w-0 break-words text-base font-semibold text-slate-800">{partyName(p)}</p>
+                    <StatusBadge status={p.status} />
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <TypeBadge bank={p.is_bank_repayment} />
+                    {category && <span className="rounded-full bg-slate-100 px-2 py-0.5 text-xs text-slate-600">{category}</span>}
+                    {p.is_recurring && p.recurring_interval && (
+                      <span className="inline-flex items-center gap-1 rounded-full bg-violet-50 px-2 py-0.5 text-xs font-semibold text-violet-700">
+                        <RotateCcw className="h-3 w-3" /> {p.recurring_interval}
+                      </span>
+                    )}
+                  </div>
+                  {p.description && <p className="break-words text-sm text-slate-600">{p.description}</p>}
+                  <div className="grid grid-cols-2 gap-3 rounded-xl bg-slate-50 p-3">
+                    <div>
+                      <p className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">Amount</p>
+                      <p className="text-sm font-semibold text-slate-800">{fmtMoney(p.total_amount, p.currency)}</p>
+                    </div>
+                    <div className="text-right">
+                      <p className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">Remaining</p>
+                      <p className={`text-sm font-bold ${outstanding > 0 ? 'text-slate-900' : 'text-emerald-700'}`}>
+                        {fmtMoney(outstanding, p.currency)}
+                      </p>
+                    </div>
+                  </div>
+                  {canWrite && (
+                    <div className="flex gap-2">
+                      {p.status !== 'Paid' && (
+                        <button type="button" className={`${btnPrimary} min-h-[44px] flex-1`} onClick={() => setPayTarget(p)}>
+                          <Banknote className="h-4 w-4" /> Pay
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        className={`${btnSecondary} min-h-[44px] flex-1 text-red-600 hover:bg-red-50`}
+                        onClick={() => void deletePayable(p)}
+                        disabled={!!p.drawdown_id}
+                        title={p.drawdown_id ? 'Managed from the facility drawdown' : 'Delete'}
+                      >
+                        <Trash2 className="h-4 w-4" /> {p.drawdown_id ? 'Via drawdown' : 'Delete'}
+                      </button>
+                    </div>
+                  )}
+                </div>
+              );
+            })
+          )}
         </div>
       </div>
 
@@ -1959,7 +2026,7 @@ function PayeeCombobox({
             return (
               <div
                 key={p.id}
-                className={`flex cursor-pointer items-center justify-between px-3 py-1.5 text-sm hover:bg-emerald-50 ${
+                className={`flex cursor-pointer items-center justify-between px-3 py-2.5 text-base hover:bg-emerald-50 sm:py-1.5 sm:text-sm ${
                   p.id === value ? 'bg-emerald-50 font-semibold text-emerald-700' : 'text-slate-700'
                 }`}
                 onClick={() => {
@@ -2233,7 +2300,7 @@ function PaymentModal({
           </p>
         )}
 
-        <div className="flex justify-end gap-2">
+        <div className="flex flex-col-reverse gap-2 sm:flex-row sm:justify-end [&>button]:w-full sm:[&>button]:w-auto">
           <button type="button" className={btnSecondary} onClick={onClose}>
             Cancel
           </button>
@@ -2450,6 +2517,30 @@ function FacilitiesTab({
     notify('Drawdown reopened — principal re-utilized.');
   };
 
+  const markRepaid = async (d: Drawdown) => {
+    const f = facilityById.get(d.facility_id);
+    if (!window.confirm(`Mark this drawdown as fully repaid (${fmtMoney(drawdownRemaining(d), f?.currency)} remaining)?`)) return;
+    setBusyId(d.id);
+    const { error } = await supabase
+      .from('facility_drawdowns')
+      .update({ repaid_amount: d.repayment_amount, is_repaid: true })
+      .eq('id', d.id);
+    if (!error && (linkedPayableCount.get(d.id) ?? 0) > 0) {
+      const { error: pErr } = await supabase
+        .from('payables')
+        .update({ paid_amount: d.repayment_amount, status: 'Paid' })
+        .eq('drawdown_id', d.id);
+      if (pErr) notify(`Drawdown repaid, but the linked payment could not be updated: ${pErr.message}`, 'error');
+    }
+    setBusyId(null);
+    if (error) {
+      notify(`Update failed: ${error.message}`, 'error');
+      return;
+    }
+    await reload();
+    notify('Drawdown marked repaid — principal released to the facility limit.');
+  };
+
   const deleteDrawdown = async (d: Drawdown) => {
     const linked = linkedPayableCount.get(d.id) ?? 0;
     const msg = linked
@@ -2502,7 +2593,7 @@ function FacilitiesTab({
           <h2 className="flex items-center gap-2 text-sm font-bold text-slate-700">
             <Landmark className="h-4 w-4 text-emerald-600" /> Lender Summary
           </h2>
-          <div className="flex items-center gap-2">
+          <div className="flex w-full items-center gap-2 sm:w-auto [&>button]:flex-1 sm:[&>button]:flex-none">
             {selectedFacility && (
               <button type="button" className={btnSecondary} onClick={() => setSelectedFacility(null)}>
                 <X className="h-4 w-4" /> Clear filter
@@ -2515,7 +2606,7 @@ function FacilitiesTab({
             )}
           </div>
         </div>
-        <div className="overflow-x-auto">
+        <div className="hidden overflow-x-auto md:block">
           <table className="min-w-full divide-y divide-slate-200 text-sm">
             <thead className="bg-slate-50 text-left text-xs font-semibold uppercase tracking-wide text-slate-500">
               <tr>
@@ -2585,34 +2676,75 @@ function FacilitiesTab({
             </tbody>
           </table>
         </div>
+
+        {/* Mobile: lender summary cards */}
+        <div className="divide-y divide-slate-100 md:hidden">
+          {facilities.length === 0 ? (
+            <p className="px-4 py-10 text-center text-sm text-slate-400">No credit facilities yet.</p>
+          ) : (
+            facilities.map((f) => {
+              const utilized = utilizedByFacility.get(f.id) ?? 0;
+              const available = f.total_limit - utilized;
+              const pct = f.total_limit > 0 ? Math.min(100, (utilized / f.total_limit) * 100) : 0;
+              const barColor = pct >= 90 ? 'bg-red-500' : pct >= 70 ? 'bg-amber-500' : 'bg-emerald-500';
+              const active = selectedFacility === f.id;
+              return (
+                <div
+                  key={f.id}
+                  role="button"
+                  tabIndex={0}
+                  onClick={() => setSelectedFacility(active ? null : f.id)}
+                  className={`space-y-3 px-4 py-4 transition ${active ? 'bg-emerald-50' : 'active:bg-slate-50'}`}
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <p className="min-w-0 break-words text-base font-semibold text-slate-800">{f.lender_name}</p>
+                    <span className="shrink-0 text-xs font-semibold text-slate-500">{pct.toFixed(1)}% used</span>
+                  </div>
+                  <div className="h-2.5 w-full overflow-hidden rounded-full bg-slate-200">
+                    <div className={`h-full rounded-full ${barColor}`} style={{ width: `${pct}%` }} />
+                  </div>
+                  <div className="grid grid-cols-2 gap-3 text-sm">
+                    <MiniStat label="General Limit" value={fmtMoney(f.total_limit, f.currency)} />
+                    <MiniStat label="Active Utilized" value={fmtMoney(utilized, f.currency)} tone="amber" />
+                    <MiniStat label="Available Balance" value={fmtMoney(available, f.currency)} tone={available < 0 ? 'red' : 'green'} />
+                    <MiniStat label="Profit Margin" value={fmtMoney(marginByFacility.get(f.id) ?? 0, f.currency)} />
+                    <MiniStat label="Outstanding" value={fmtMoney(outstandingByFacility.get(f.id) ?? 0, f.currency)} />
+                    <MiniStat label="Admin Fee" value={`${f.admin_fee_rate.toFixed(2)}%`} />
+                  </div>
+                  <p className="text-xs text-emerald-700">{active ? 'Showing this lender\'s drawdowns below · tap to clear' : 'Tap to filter drawdowns'}</p>
+                </div>
+              );
+            })
+          )}
+        </div>
       </div>
 
       {/* Drawdown form with 2-mode calculator */}
       {canWrite && facilities.length > 0 && (
-        <form onSubmit={submitDrawdown} className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
+        <form onSubmit={submitDrawdown} className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm sm:p-5">
           <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
             <h2 className="flex items-center gap-2 text-sm font-bold text-slate-700">
               <Calculator className="h-4 w-4 text-emerald-600" /> Record New Facility Drawdown
             </h2>
-            <div className="grid grid-cols-2 rounded-lg bg-slate-100 p-1 text-xs font-semibold">
+            <div className="grid w-full grid-cols-2 rounded-lg bg-slate-100 p-1 text-xs font-semibold sm:w-auto">
               <button
                 type="button"
                 onClick={() => setCalcMode('rate')}
-                className={`rounded-md px-3 py-1.5 transition ${calcMode === 'rate' ? 'bg-white text-slate-800 shadow' : 'text-slate-500'}`}
+                className={`rounded-md px-3 py-2 transition sm:py-1.5 ${calcMode === 'rate' ? 'bg-white text-slate-800 shadow' : 'text-slate-500'}`}
               >
                 A · By Duration &amp; Rate
               </button>
               <button
                 type="button"
                 onClick={() => setCalcMode('exact')}
-                className={`rounded-md px-3 py-1.5 transition ${calcMode === 'exact' ? 'bg-white text-slate-800 shadow' : 'text-slate-500'}`}
+                className={`rounded-md px-3 py-2 transition sm:py-1.5 ${calcMode === 'exact' ? 'bg-white text-slate-800 shadow' : 'text-slate-500'}`}
               >
                 B · By Repayment Value &amp; Date
               </button>
             </div>
           </div>
 
-          <div className="grid gap-4 md:grid-cols-3 lg:grid-cols-6">
+          <div className="grid grid-cols-1 gap-4 md:grid-cols-3 lg:grid-cols-6">
             <div className="lg:col-span-2">
               <label className={labelCls}>Lender</label>
               <select className={inputCls} value={facilityId} onChange={(e) => setFacilityId(e.target.value)} required>
@@ -2661,7 +2793,7 @@ function FacilitiesTab({
             )}
 
             <div className="md:col-span-3 lg:col-span-6">
-              <div className="grid grid-cols-2 gap-3 rounded-xl border border-emerald-100 bg-emerald-50/60 p-3 sm:grid-cols-5">
+              <div className="grid grid-cols-2 gap-3 rounded-xl border border-emerald-100 bg-emerald-50/60 p-3 sm:grid-cols-3 lg:grid-cols-5">
                 <CalcCell label="Repayment Date" value={calc.repaymentDate ? fmtDate(calc.repaymentDate) : '—'} auto={calcMode === 'rate'} />
                 <CalcCell label="Duration" value={`${calc.durationDays} days`} auto={calcMode === 'exact'} />
                 <CalcCell
@@ -2706,7 +2838,7 @@ function FacilitiesTab({
             <span className="text-slate-400">({visibleDrawdowns.length})</span>
           </h2>
         </div>
-        <div className="overflow-x-auto">
+        <div className="hidden overflow-x-auto md:block">
           <table className="min-w-full divide-y divide-slate-200 text-sm">
             <thead className="bg-slate-50 text-left text-xs font-semibold uppercase tracking-wide text-slate-500">
               <tr>
@@ -2803,6 +2935,17 @@ function FacilitiesTab({
                                 <Banknote className="h-3.5 w-3.5" /> Record Deduction / Partial Repay
                               </button>
                             )}
+                            {!d.is_repaid && (
+                              <button
+                                type="button"
+                                disabled={busyId === d.id}
+                                onClick={() => void markRepaid(d)}
+                                className="inline-flex items-center gap-1 rounded-md bg-slate-100 px-2.5 py-1 text-xs font-semibold text-slate-700 transition hover:bg-slate-200 disabled:opacity-50"
+                              >
+                                {busyId === d.id ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Check className="h-3.5 w-3.5" />}
+                                Mark Repaid
+                              </button>
+                            )}
                             <button
                               type="button"
                               className={btnDangerGhost}
@@ -2822,6 +2965,104 @@ function FacilitiesTab({
             </tbody>
           </table>
         </div>
+
+        {/* Mobile: drawdown cards */}
+        <div className="divide-y divide-slate-100 md:hidden">
+          {visibleDrawdowns.length === 0 ? (
+            <p className="px-4 py-10 text-center text-sm text-slate-400">No drawdowns to display.</p>
+          ) : (
+            visibleDrawdowns.map((d) => {
+              const f = facilityById.get(d.facility_id);
+              const c = f?.currency;
+              const remaining = drawdownRemaining(d);
+              const paidSoFar = d.is_repaid ? d.repayment_amount : Math.min(d.repaid_amount, d.repayment_amount);
+              const progress = d.repayment_amount > 0 ? Math.min(100, (paidSoFar / d.repayment_amount) * 100) : 0;
+              const duration = d.duration_days ?? daysBetween(d.grant_date, d.repayment_date);
+              const overdue = !d.is_repaid && daysBetween(todayISO(), d.repayment_date) < 0;
+              return (
+                <div key={d.id} className={`space-y-3 px-4 py-4 ${d.is_repaid ? 'opacity-70' : ''}`}>
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="min-w-0">
+                      <p className="break-words text-base font-semibold text-slate-800">{f?.lender_name ?? '—'}</p>
+                      {d.notes && <p className="break-words text-xs text-slate-500">{d.notes}</p>}
+                    </div>
+                    {d.is_repaid ? (
+                      <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-emerald-100 px-2 py-0.5 text-xs font-semibold text-emerald-700">
+                        <CheckCircle2 className="h-3 w-3" /> Repaid
+                      </span>
+                    ) : d.repaid_amount > 0 ? (
+                      <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-sky-100 px-2 py-0.5 text-xs font-semibold text-sky-700">
+                        <CircleDollarSign className="h-3 w-3" /> Partial
+                      </span>
+                    ) : (
+                      <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-amber-100 px-2 py-0.5 text-xs font-semibold text-amber-700">
+                        <CalendarClock className="h-3 w-3" /> Active
+                      </span>
+                    )}
+                  </div>
+                  <div className="grid grid-cols-2 gap-3 text-sm">
+                    <MiniStat label="Grant Date" value={fmtDate(d.grant_date)} />
+                    <MiniStat label="Repayment Date" value={fmtDate(d.repayment_date)} tone={overdue ? 'red' : undefined} />
+                    <MiniStat label="Principal" value={fmtMoney(d.principal_amount, c)} />
+                    <MiniStat label="Repayment Value" value={fmtMoney(d.repayment_amount, c)} />
+                    <MiniStat label="Paid So Far" value={fmtMoney(paidSoFar, c)} tone="green" />
+                    <MiniStat label="Remaining" value={fmtMoney(remaining, c)} tone={remaining > 0 ? 'strong' : undefined} />
+                  </div>
+                  <div>
+                    <div className="h-2 w-full overflow-hidden rounded-full bg-slate-200">
+                      <div className="h-full rounded-full bg-emerald-500" style={{ width: `${progress}%` }} />
+                    </div>
+                    <p className="mt-1 text-xs text-slate-500">
+                      {duration} days · margin {fmtMoney(d.repayment_amount - d.principal_amount, c)}
+                      {overdue && <span className="font-semibold text-red-600"> · overdue</span>}
+                    </p>
+                  </div>
+                  {canWrite && (
+                    <div className="grid grid-cols-2 gap-2">
+                      {d.is_repaid ? (
+                        <button
+                          type="button"
+                          className={`${btnSecondary} col-span-2 min-h-[44px]`}
+                          disabled={busyId === d.id}
+                          onClick={() => void reopenDrawdown(d)}
+                        >
+                          <RotateCcw className="h-4 w-4" /> Reopen
+                        </button>
+                      ) : (
+                        <>
+                          <button
+                            type="button"
+                            className={`${btnPrimary} col-span-2 min-h-[44px]`}
+                            disabled={busyId === d.id}
+                            onClick={() => setDeductionTarget(d)}
+                          >
+                            <Banknote className="h-4 w-4" /> Record Deduction
+                          </button>
+                          <button
+                            type="button"
+                            className={`${btnSecondary} min-h-[44px]`}
+                            disabled={busyId === d.id}
+                            onClick={() => void markRepaid(d)}
+                          >
+                            {busyId === d.id ? <Loader2 className="h-4 w-4 animate-spin" /> : <Check className="h-4 w-4" />} Mark Repaid
+                          </button>
+                        </>
+                      )}
+                      <button
+                        type="button"
+                        className={`${btnSecondary} min-h-[44px] text-red-600 hover:bg-red-50 ${d.is_repaid ? 'col-span-2' : ''}`}
+                        disabled={busyId === d.id}
+                        onClick={() => void deleteDrawdown(d)}
+                      >
+                        <Trash2 className="h-4 w-4" /> Delete
+                      </button>
+                    </div>
+                  )}
+                </div>
+              );
+            })
+          )}
+        </div>
       </div>
 
       {showAddFacility && (
@@ -2838,6 +3079,25 @@ function FacilitiesTab({
           notify={notify}
         />
       )}
+    </div>
+  );
+}
+
+function MiniStat({ label, value, tone }: { label: string; value: string; tone?: 'green' | 'red' | 'amber' | 'strong' }) {
+  const toneCls =
+    tone === 'green'
+      ? 'text-emerald-700'
+      : tone === 'red'
+        ? 'text-red-600'
+        : tone === 'amber'
+          ? 'text-amber-700'
+          : tone === 'strong'
+            ? 'font-bold text-slate-900'
+            : 'text-slate-800';
+  return (
+    <div className="min-w-0">
+      <p className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">{label}</p>
+      <p className={`break-words font-semibold ${toneCls}`}>{value}</p>
     </div>
   );
 }
@@ -2990,7 +3250,7 @@ function DeductionModal({
           )}
         </div>
 
-        <div className="flex justify-end gap-2">
+        <div className="flex flex-col-reverse gap-2 sm:flex-row sm:justify-end [&>button]:w-full sm:[&>button]:w-auto">
           <button type="button" className={btnSecondary} onClick={onClose}>
             Cancel
           </button>
@@ -3053,7 +3313,7 @@ function AddFacilityModal({
           <label className={labelCls}>Lender Name</label>
           <input className={inputCls} value={lender} onChange={(e) => setLender(e.target.value)} required />
         </div>
-        <div className="grid grid-cols-2 gap-3">
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
           <div>
             <label className={labelCls}>General Limit</label>
             <input type="number" min="0" step="0.01" className={inputCls} value={limit} onChange={(e) => setLimit(e.target.value)} required />
@@ -3073,7 +3333,7 @@ function AddFacilityModal({
           <label className={labelCls}>Admin Fee (%)</label>
           <input type="number" min="0" step="0.001" className={inputCls} value={fee} onChange={(e) => setFee(e.target.value)} placeholder="e.g. 1.5" />
         </div>
-        <div className="flex justify-end gap-2">
+        <div className="flex flex-col-reverse gap-2 sm:flex-row sm:justify-end [&>button]:w-full sm:[&>button]:w-auto">
           <button type="button" className={btnSecondary} onClick={onClose}>
             Cancel
           </button>
@@ -3197,83 +3457,76 @@ function AdminPanel({
         <h4 className="mb-3 flex items-center gap-2 text-sm font-bold text-slate-700">
           <Users className="h-4 w-4 text-emerald-600" /> Users &amp; Roles
         </h4>
-        <div className="max-h-[50vh] overflow-auto rounded-lg border border-slate-200">
-          <table className="min-w-full divide-y divide-slate-200 text-sm">
-            <thead className="sticky top-0 bg-slate-50 text-left text-xs font-semibold uppercase tracking-wide text-slate-500">
-              <tr>
-                <th className="px-3 py-2">User</th>
-                <th className="px-3 py-2">Role</th>
-                <th className="px-3 py-2">Company</th>
-                <th className="px-3 py-2 text-right" />
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-slate-100">
-              {loadingUsers ? (
-                <tr>
-                  <td colSpan={4} className="px-3 py-6 text-center">
-                    <Loader2 className="mx-auto h-5 w-5 animate-spin text-emerald-600" />
-                  </td>
-                </tr>
-              ) : profiles.length === 0 ? (
-                <EmptyRow colSpan={4} text="No users found." />
-              ) : (
-                profiles.map((p) => {
-                  const draft = drafts[p.id] ?? { role: p.role, company_id: p.company_id ?? '' };
-                  const dirty = draft.role !== p.role || (draft.company_id || null) !== p.company_id;
-                  return (
-                    <tr key={p.id}>
-                      <td className="px-3 py-2">
-                        <p className="font-medium text-slate-800">{p.full_name || '—'}</p>
-                        <p className="text-xs text-slate-500">{p.email}</p>
-                      </td>
-                      <td className="px-3 py-2">
-                        <select
-                          className={inputCls}
-                          value={draft.role}
-                          onChange={(e) =>
-                            setDrafts((prev) => ({ ...prev, [p.id]: { ...draft, role: e.target.value as Role } }))
-                          }
-                        >
-                          {ROLES.map((r) => (
-                            <option key={r} value={r}>
-                              {r}
-                            </option>
-                          ))}
-                        </select>
-                      </td>
-                      <td className="px-3 py-2">
-                        <select
-                          className={inputCls}
-                          value={draft.company_id}
-                          onChange={(e) =>
-                            setDrafts((prev) => ({ ...prev, [p.id]: { ...draft, company_id: e.target.value } }))
-                          }
-                        >
-                          <option value="">— Unassigned —</option>
-                          {companies.map((c) => (
-                            <option key={c.id} value={c.id}>
-                              {c.name}
-                            </option>
-                          ))}
-                        </select>
-                      </td>
-                      <td className="px-3 py-2 text-right">
-                        <button
-                          type="button"
-                          className={btnPrimary}
-                          disabled={!dirty || savingId === p.id}
-                          onClick={() => void saveUser(p)}
-                        >
-                          {savingId === p.id ? <Loader2 className="h-4 w-4 animate-spin" /> : <Check className="h-4 w-4" />}
-                          Save
-                        </button>
-                      </td>
-                    </tr>
-                  );
-                })
-              )}
-            </tbody>
-          </table>
+        <div className="rounded-lg border border-slate-200 sm:max-h-[50vh] sm:overflow-auto">
+          <div className="sticky top-0 hidden grid-cols-[minmax(0,1fr)_140px_200px_96px] gap-3 bg-slate-50 px-3 py-2 text-xs font-semibold uppercase tracking-wide text-slate-500 md:grid">
+            <span>User</span>
+            <span>Role</span>
+            <span>Company</span>
+            <span />
+          </div>
+          {loadingUsers ? (
+            <div className="px-3 py-6 text-center">
+              <Loader2 className="mx-auto h-5 w-5 animate-spin text-emerald-600" />
+            </div>
+          ) : profiles.length === 0 ? (
+            <p className="px-3 py-6 text-center text-sm text-slate-400">No users found.</p>
+          ) : (
+            <div className="divide-y divide-slate-100">
+              {profiles.map((p) => {
+                const draft = drafts[p.id] ?? { role: p.role, company_id: p.company_id ?? '' };
+                const dirty = draft.role !== p.role || (draft.company_id || null) !== p.company_id;
+                return (
+                  <div
+                    key={p.id}
+                    className="grid grid-cols-1 gap-2 px-3 py-3 sm:grid-cols-2 md:grid-cols-[minmax(0,1fr)_140px_200px_96px] md:items-center md:gap-3 md:py-2"
+                  >
+                    <div className="min-w-0 sm:col-span-2 md:col-span-1">
+                      <p className="truncate font-medium text-slate-800">{p.full_name || '—'}</p>
+                      <p className="truncate text-xs text-slate-500">{p.email}</p>
+                    </div>
+                    <div>
+                      <label className={`${labelCls} md:hidden`}>Role</label>
+                      <select
+                        className={inputCls}
+                        value={draft.role}
+                        onChange={(e) => setDrafts((prev) => ({ ...prev, [p.id]: { ...draft, role: e.target.value as Role } }))}
+                      >
+                        {ROLES.map((r) => (
+                          <option key={r} value={r}>
+                            {r}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                    <div>
+                      <label className={`${labelCls} md:hidden`}>Company</label>
+                      <select
+                        className={inputCls}
+                        value={draft.company_id}
+                        onChange={(e) => setDrafts((prev) => ({ ...prev, [p.id]: { ...draft, company_id: e.target.value } }))}
+                      >
+                        <option value="">— Unassigned —</option>
+                        {companies.map((c) => (
+                          <option key={c.id} value={c.id}>
+                            {c.name}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                    <button
+                      type="button"
+                      className={`${btnPrimary} w-full sm:col-span-2 md:col-span-1`}
+                      disabled={!dirty || savingId === p.id}
+                      onClick={() => void saveUser(p)}
+                    >
+                      {savingId === p.id ? <Loader2 className="h-4 w-4 animate-spin" /> : <Check className="h-4 w-4" />}
+                      Save
+                    </button>
+                  </div>
+                );
+              })}
+            </div>
+          )}
         </div>
         <p className="mt-2 text-xs text-slate-500">
           Note: permissions are enforced by Supabase Row Level Security. Admins need RLS policies that allow reading and updating all profiles.
