@@ -17,6 +17,7 @@ import type { Session } from '@supabase/supabase-js';
 import {
   AlertTriangle,
   Banknote,
+  BarChart3,
   Building2,
   Calculator,
   CalendarClock,
@@ -812,6 +813,7 @@ function Dashboard({
   const [companyId, setCompanyId] = useState<string | null>(profile.company_id);
   const [tab, setTab] = useState<'payables' | 'facilities'>('payables');
   const [showAdmin, setShowAdmin] = useState(false);
+  const [showCharts, setShowCharts] = useState(false);
 
   const [payees, setPayees] = useState<NamedItem[]>([]);
   const [categories, setCategories] = useState<NamedItem[]>([]);
@@ -988,6 +990,19 @@ function Dashboard({
               <ChevronDown className="pointer-events-none absolute right-2.5 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
             </div>
 
+            {companyId && (
+              <button
+                type="button"
+                onClick={() => setShowCharts(true)}
+                className="inline-flex items-center justify-center gap-2 rounded-lg bg-gradient-to-r from-indigo-600 to-violet-600 px-3 py-2.5 text-sm font-semibold text-white shadow-sm transition hover:from-indigo-700 hover:to-violet-700 sm:px-4 sm:py-2"
+                title="Visual Analytics"
+              >
+                <BarChart3 className="h-4 w-4" />
+                <span className="hidden sm:inline">Visual Analytics</span>
+                <span className="sm:hidden">Charts</span>
+              </button>
+            )}
+
             <button type="button" className={btnSecondary} onClick={() => void loadData()} title="Refresh">
               <RefreshCw className={`h-4 w-4 ${loading ? 'animate-spin' : ''}`} />
             </button>
@@ -1090,6 +1105,17 @@ function Dashboard({
       </main>
 
       <Footer />
+
+      {showCharts && companyId && (
+        <VisualAnalyticsModal
+          companyName={currentCompany?.name ?? 'Company'}
+          facilities={facilities}
+          utilizedByFacility={utilizedByFacility}
+          payables={payables}
+          categoryName={new Map(categories.map((c) => [c.id, c.name]))}
+          onClose={() => setShowCharts(false)}
+        />
+      )}
 
       {showAdmin && isAdmin && (
         <AdminPanel
@@ -2449,6 +2475,381 @@ function CategoryConcentrationStrip({
 }
 
 const CAT_COLORS = ['bg-indigo-500', 'bg-emerald-500', 'bg-amber-500', 'bg-sky-500', 'bg-rose-500', 'bg-violet-500', 'bg-slate-400'];
+
+/* ------------------------------------------------------------------ */
+/* Visual Analytics — pure SVG / Tailwind charts (no chart libraries) */
+/* ------------------------------------------------------------------ */
+
+/* Chart palette (validated: CVD-safe adjacent pairs; low-contrast fills always carry visible labels) */
+const CH = {
+  utilized: '#6366f1', // indigo-500
+  available: '#10b981', // emerald-500
+  bank: '#6366f1', // indigo-500
+  operational: '#f59e0b', // amber-500
+  magnitude: '#6366f1', // single hue for category ranking
+  track: '#e2e8f0', // slate-200
+  grid: '#e2e8f0',
+};
+
+type TipState = { x: number; y: number; title: string; lines: string[] } | null;
+
+/** Lightweight hover/tap tooltip anchored inside a relative container. */
+function useChartTooltip() {
+  const [tip, setTip] = useState<TipState>(null);
+  const show = (e: { clientX: number; clientY: number; currentTarget: Element }, title: string, lines: string[]) => {
+    const host = (e.currentTarget as Element).closest('[data-chart-host]') as HTMLElement | null;
+    if (!host) return;
+    const r = host.getBoundingClientRect();
+    const half = Math.min(120, r.width / 2);
+    setTip({ x: Math.min(Math.max(e.clientX - r.left, half), r.width - half), y: e.clientY - r.top, title, lines });
+  };
+  const hide = () => setTip(null);
+  const node = tip ? (
+    <div
+      className="pointer-events-none absolute z-10 w-max max-w-[240px] -translate-x-1/2 -translate-y-full rounded-lg bg-slate-900 px-3 py-2 text-xs text-white shadow-xl"
+      style={{ left: tip.x, top: tip.y - 10 }}
+      role="tooltip"
+    >
+      <p className="font-semibold">{tip.title}</p>
+      {tip.lines.map((l) => (
+        <p key={l} className="text-slate-200">
+          {l}
+        </p>
+      ))}
+    </div>
+  ) : null;
+  return { show, hide, node };
+}
+
+function ChartCard({ title, subtitle, icon, children }: { title: string; subtitle?: string; icon: ReactNode; children: ReactNode }) {
+  return (
+    <section className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm">
+      <h4 className="flex items-center gap-2 text-sm font-bold text-slate-800">
+        {icon}
+        {title}
+      </h4>
+      {subtitle && <p className="mb-3 mt-0.5 text-xs text-slate-500">{subtitle}</p>}
+      {children}
+    </section>
+  );
+}
+
+function LegendDot({ color, label, value, stacked = false }: { color: string; label: string; value?: string; stacked?: boolean }) {
+  const swatch = <span className="mt-0.5 h-3 w-3 shrink-0 rounded-sm ring-1 ring-inset ring-slate-300/60" style={{ background: color }} />;
+  if (stacked) {
+    return (
+      <div className="flex items-start gap-2 text-xs text-slate-600">
+        {swatch}
+        <div className="min-w-0">
+          <p>{label}</p>
+          {value && <p className="whitespace-nowrap text-sm font-semibold text-slate-800">{value}</p>}
+        </div>
+      </div>
+    );
+  }
+  return (
+    <div className="flex items-center gap-2 text-xs text-slate-600">
+      {swatch}
+      <span className="whitespace-nowrap">{label}</span>
+      {value && <span className="ml-auto whitespace-nowrap font-semibold text-slate-800">{value}</span>}
+    </div>
+  );
+}
+
+/** Chart 1 — overall utilization donut. */
+function UtilizationDonut({ utilized, available }: { utilized: number; available: number }) {
+  const t = useChartTooltip();
+  const total = utilized + available;
+  const pct = total > 0 ? (utilized / total) * 100 : 0;
+  const R = 80;
+  const C = 2 * Math.PI * R;
+  const gap = total > 0 && utilized > 0 && available > 0 ? 3 : 0;
+  const uLen = total > 0 ? Math.max(0, (utilized / total) * C - gap) : 0;
+  const aLen = total > 0 ? Math.max(0, (available / total) * C - gap) : 0;
+  return (
+    <div className="flex flex-col items-center gap-4 sm:flex-row">
+      <div className="relative w-48 shrink-0" data-chart-host onMouseLeave={t.hide}>
+        <svg viewBox="0 0 200 200" className="w-full" role="img" aria-label={`Utilization ${pct.toFixed(1)}%`}>
+          <circle cx="100" cy="100" r={R} fill="none" stroke={CH.track} strokeWidth="22" />
+          {total > 0 && (
+            <g transform="rotate(-90 100 100)">
+              <circle
+                cx="100"
+                cy="100"
+                r={R}
+                fill="none"
+                stroke={CH.utilized}
+                strokeWidth="22"
+                strokeDasharray={`${uLen} ${C - uLen}`}
+                className="cursor-pointer transition-opacity hover:opacity-80"
+                onMouseMove={(e) => t.show(e, 'Utilized Credit', [fmtMoney(utilized, 'SAR'), `${pct.toFixed(1)}% of total limits`])}
+                onClick={(e) => t.show(e, 'Utilized Credit', [fmtMoney(utilized, 'SAR'), `${pct.toFixed(1)}% of total limits`])}
+              />
+              <circle
+                cx="100"
+                cy="100"
+                r={R}
+                fill="none"
+                stroke={CH.available}
+                strokeWidth="22"
+                strokeDasharray={`${aLen} ${C - aLen}`}
+                strokeDashoffset={-(uLen + gap)}
+                className="cursor-pointer transition-opacity hover:opacity-80"
+                onMouseMove={(e) => t.show(e, 'Available Credit', [fmtMoney(available, 'SAR'), `${(100 - pct).toFixed(1)}% headroom`])}
+                onClick={(e) => t.show(e, 'Available Credit', [fmtMoney(available, 'SAR'), `${(100 - pct).toFixed(1)}% headroom`])}
+              />
+            </g>
+          )}
+          <text x="100" y="98" textAnchor="middle" className="fill-slate-900" style={{ fontSize: 30, fontWeight: 800 }}>
+            {pct.toFixed(1)}%
+          </text>
+          <text x="100" y="120" textAnchor="middle" className="fill-slate-500" style={{ fontSize: 11, fontWeight: 600, letterSpacing: 1 }}>
+            UTILIZED
+          </text>
+        </svg>
+        {t.node}
+      </div>
+      <div className="w-full space-y-2">
+        <LegendDot stacked color={CH.utilized} label="Utilized Credit" value={fmtMoney(utilized, 'SAR')} />
+        <LegendDot stacked color={CH.available} label="Available Credit" value={fmtMoney(available, 'SAR')} />
+        <div className="border-t border-slate-100 pt-2">
+          <LegendDot stacked color={CH.track} label="Total Limits" value={fmtMoney(total, 'SAR')} />
+        </div>
+      </div>
+    </div>
+  );
+}
+
+/** Chart 2 — per-lender limit / utilized / available bars on a common SAR scale. */
+function LenderBars({ facilities, utilizedByFacility }: { facilities: Facility[]; utilizedByFacility: Map<string, number> }) {
+  const t = useChartTooltip();
+  const rows = facilities
+    .map((f) => {
+      const limit = toSAR(f.total_limit, f.currency);
+      const used = Math.min(limit, toSAR(utilizedByFacility.get(f.id) ?? 0, f.currency));
+      return { f, limit, used, avail: Math.max(0, limit - used), pct: limit > 0 ? (used / limit) * 100 : 0 };
+    })
+    .sort((a, b) => b.limit - a.limit);
+  const max = Math.max(1, ...rows.map((r) => r.limit));
+  if (rows.length === 0) return <p className="py-6 text-center text-sm text-slate-400">No facilities recorded.</p>;
+  return (
+    <div className="relative space-y-3" data-chart-host onMouseLeave={t.hide}>
+      {rows.map((r) => {
+        const lines = [
+          `Limit: ${fmtMoney(r.f.total_limit, r.f.currency)}`,
+          `Utilized: ${fmtMoney(utilizedByFacility.get(r.f.id) ?? 0, r.f.currency)} (${r.pct.toFixed(1)}%)`,
+          `Available: ${fmtMoney(r.f.total_limit - (utilizedByFacility.get(r.f.id) ?? 0), r.f.currency)}`,
+          `Admin fee: ${r.f.admin_fee_rate.toFixed(2)}%`,
+        ];
+        return (
+          <div key={r.f.id}>
+            <div className="mb-1 flex flex-wrap items-baseline justify-between gap-x-2 text-xs">
+              <span className="font-semibold text-slate-800">{r.f.lender_name}</span>
+              <span className="text-slate-500">
+                {r.pct.toFixed(1)}% used · fee {r.f.admin_fee_rate.toFixed(2)}% · <span className="font-semibold text-slate-700">{fmtMoney(r.avail, 'SAR')} free</span>
+              </span>
+            </div>
+            <div
+              className="flex h-4 cursor-pointer gap-[2px] overflow-hidden rounded"
+              style={{ width: `${(r.limit / max) * 100}%`, background: CH.track }}
+              onMouseMove={(e) => t.show(e, r.f.lender_name, lines)}
+              onClick={(e) => t.show(e, r.f.lender_name, lines)}
+            >
+              {r.used > 0 && <div className="h-full" style={{ width: `${(r.used / r.limit) * 100}%`, background: CH.utilized }} />}
+              {r.avail > 0 && <div className="h-full" style={{ width: `${(r.avail / r.limit) * 100}%`, background: CH.available }} />}
+            </div>
+          </div>
+        );
+      })}
+      <div className="flex flex-wrap gap-4 pt-1">
+        <LegendDot color={CH.utilized} label="Active Utilized" />
+        <LegendDot color={CH.available} label="Available Balance" />
+        <LegendDot color={CH.track} label="Total Limit (bar length, SAR equiv.)" />
+      </div>
+      {t.node}
+    </div>
+  );
+}
+
+/** Chart 3 — stacked maturity timeline: bank repayments vs operational payables per bucket. */
+function MaturityStackedChart({ payables }: { payables: Payable[] }) {
+  const t = useChartTooltip();
+  const data = useMemo(() => {
+    const today = todayISO();
+    const labels = ['Overdue & 0–7d', '8–30d', '31–90d', '90+d'];
+    const rows = labels.map((label) => ({ label, bank: 0, ops: 0, nBank: 0, nOps: 0 }));
+    for (const p of payables) {
+      const rem = Math.max(0, p.total_amount - p.paid_amount);
+      if (p.status === 'Paid' || rem <= 0.005) continue;
+      const d = daysBetween(today, p.due_date);
+      const row = rows[d <= 7 ? 0 : d <= 30 ? 1 : d <= 90 ? 2 : 3];
+      const v = toSAR(rem, p.currency);
+      if (p.is_bank_repayment) {
+        row.bank += v;
+        row.nBank += 1;
+      } else {
+        row.ops += v;
+        row.nOps += 1;
+      }
+    }
+    return rows;
+  }, [payables]);
+  const max = Math.max(1, ...data.map((r) => r.bank + r.ops));
+  const W = 400;
+  const H = 230;
+  const top = 26;
+  const bottom = 30;
+  const left = 8;
+  const plotH = H - top - bottom;
+  const slot = (W - left * 2) / data.length;
+  const bw = Math.min(56, slot * 0.5);
+  const y = (v: number) => (v / max) * plotH;
+  const total = data.reduce((s, r) => s + r.bank + r.ops, 0);
+  if (total <= 0) return <p className="py-6 text-center text-sm text-slate-400">No unpaid obligations.</p>;
+  return (
+    <div className="relative" data-chart-host onMouseLeave={t.hide}>
+      <svg viewBox={`0 0 ${W} ${H}`} className="w-full" role="img" aria-label="Unpaid obligations by maturity bucket">
+        {[0.25, 0.5, 0.75, 1].map((g) => (
+          <line key={g} x1={left} x2={W - left} y1={top + plotH - plotH * g} y2={top + plotH - plotH * g} stroke={CH.grid} strokeWidth="1" strokeDasharray="3 4" />
+        ))}
+        <line x1={left} x2={W - left} y1={top + plotH} y2={top + plotH} stroke="#94a3b8" strokeWidth="1" />
+        {data.map((r, i) => {
+          const cx = left + slot * i + slot / 2;
+          const x = cx - bw / 2;
+          const hBank = y(r.bank);
+          const hOps = y(r.ops);
+          const gap = hBank > 0 && hOps > 0 ? 2 : 0;
+          const base = top + plotH;
+          const lines = [
+            `Bank repayments: ${fmtMoney(r.bank, 'SAR')} (${r.nBank})`,
+            `Operational: ${fmtMoney(r.ops, 'SAR')} (${r.nOps})`,
+            `Total: ${fmtMoney(r.bank + r.ops, 'SAR')} · ${((100 * (r.bank + r.ops)) / total).toFixed(1)}%`,
+          ];
+          return (
+            <g
+              key={r.label}
+              className="cursor-pointer"
+              onMouseMove={(e) => t.show(e, r.label, lines)}
+              onClick={(e) => t.show(e, r.label, lines)}
+            >
+              <rect x={cx - slot / 2} y={top} width={slot} height={plotH} fill="transparent" />
+              {hBank > 0 && <path d={barPath(x, base - hBank, bw, hBank, hOps > 0 ? 0 : 4)} fill={CH.bank} />}
+              {hOps > 0 && <path d={barPath(x, base - hBank - gap - hOps, bw, hOps, 4)} fill={CH.operational} />}
+              <text x={cx} y={base - hBank - gap - hOps - 6} textAnchor="middle" className="fill-slate-700" style={{ fontSize: 11, fontWeight: 700 }}>
+                {compactMoney(r.bank + r.ops)}
+              </text>
+              <text x={cx} y={H - 10} textAnchor="middle" className="fill-slate-500" style={{ fontSize: 11, fontWeight: 600 }}>
+                {r.label}
+              </text>
+            </g>
+          );
+        })}
+      </svg>
+      <div className="mt-1 flex flex-wrap gap-4">
+        <LegendDot color={CH.bank} label="Bank Repayments" value={fmtMoney(data.reduce((s, r) => s + r.bank, 0), 'SAR')} />
+        <LegendDot color={CH.operational} label="Operational Payables" value={fmtMoney(data.reduce((s, r) => s + r.ops, 0), 'SAR')} />
+      </div>
+      {t.node}
+    </div>
+  );
+}
+
+/** Bar path with rounded top corners only (data end), flat at the baseline. */
+const barPath = (x: number, yTop: number, w: number, h: number, r: number): string => {
+  const rr = Math.min(r, w / 2, h);
+  return `M${x},${yTop + h} V${yTop + rr} Q${x},${yTop} ${x + rr},${yTop} H${x + w - rr} Q${x + w},${yTop} ${x + w},${yTop + rr} V${yTop + h} Z`;
+};
+
+const compactMoney = (n: number): string =>
+  new Intl.NumberFormat('en-US', { notation: 'compact', maximumFractionDigits: 1 }).format(n);
+
+/** Chart 4 — category ranking with horizontal percentage bars. */
+function CategoryBars({ payables, categoryName }: { payables: Payable[]; categoryName: Map<string, string> }) {
+  const t = useChartTooltip();
+  const { rows, total } = useMemo(() => {
+    const m = new Map<string, { v: number; n: number }>();
+    let sum = 0;
+    for (const p of payables) {
+      const rem = Math.max(0, p.total_amount - p.paid_amount);
+      if (p.status === 'Paid' || rem <= 0.005) continue;
+      const v = toSAR(rem, p.currency);
+      const k = categoryName.get(p.category_id ?? '') ?? '— None —';
+      const cur = m.get(k) ?? { v: 0, n: 0 };
+      m.set(k, { v: cur.v + v, n: cur.n + 1 });
+      sum += v;
+    }
+    const sorted = [...m.entries()].sort((a, b) => b[1].v - a[1].v);
+    const top = sorted.slice(0, 7).map(([name, x]) => ({ name, ...x }));
+    const rest = sorted.slice(7);
+    if (rest.length) top.push({ name: `Others (${rest.length})`, v: rest.reduce((s, [, x]) => s + x.v, 0), n: rest.reduce((s, [, x]) => s + x.n, 0) });
+    return { rows: top, total: sum };
+  }, [payables, categoryName]);
+  if (total <= 0) return <p className="py-6 text-center text-sm text-slate-400">No unpaid obligations.</p>;
+  const max = Math.max(...rows.map((r) => r.v));
+  return (
+    <div className="relative space-y-2.5" data-chart-host onMouseLeave={t.hide}>
+      {rows.map((r, i) => {
+        const share = (r.v / total) * 100;
+        const lines = [fmtMoney(r.v, 'SAR'), `${share.toFixed(1)}% of unpaid obligations`, `${r.n} item${r.n === 1 ? '' : 's'}`];
+        return (
+          <div key={r.name} onMouseMove={(e) => t.show(e, r.name, lines)} onClick={(e) => t.show(e, r.name, lines)} className="cursor-pointer">
+            <div className="mb-1 flex items-baseline justify-between gap-2 text-xs">
+              <span className="min-w-0 truncate font-semibold text-slate-700">
+                <span className="mr-1 text-slate-400">{i + 1}.</span>
+                {r.name}
+              </span>
+              <span className="shrink-0 text-slate-500">
+                <span className="font-semibold text-slate-800">{fmtMoney(r.v, 'SAR')}</span> · {share.toFixed(1)}%
+              </span>
+            </div>
+            <div className="h-2.5 w-full rounded" style={{ background: CH.track }}>
+              <div className="h-full rounded" style={{ width: `${(r.v / max) * 100}%`, background: CH.magnitude, opacity: 1 - i * 0.07 }} />
+            </div>
+          </div>
+        );
+      })}
+      {t.node}
+    </div>
+  );
+}
+
+function VisualAnalyticsModal({
+  companyName,
+  facilities,
+  utilizedByFacility,
+  payables,
+  categoryName,
+  onClose,
+}: {
+  companyName: string;
+  facilities: Facility[];
+  utilizedByFacility: Map<string, number>;
+  payables: Payable[];
+  categoryName: Map<string, string>;
+  onClose: () => void;
+}) {
+  const utilized = facilities.reduce((s, f) => s + toSAR(Math.min(f.total_limit, utilizedByFacility.get(f.id) ?? 0), f.currency), 0);
+  const limits = facilities.reduce((s, f) => s + toSAR(f.total_limit, f.currency), 0);
+  return (
+    <Modal title={`Visual Analytics — ${companyName}`} icon={<BarChart3 className="h-5 w-5 text-indigo-600" />} onClose={onClose} wide>
+      <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+        <ChartCard title="Overall Credit Facility Utilization" subtitle="Utilized vs available across all lenders" icon={<PieChart className="h-4 w-4 text-indigo-600" />}>
+          <UtilizationDonut utilized={utilized} available={Math.max(0, limits - utilized)} />
+        </ChartCard>
+        <ChartCard title="Facilities Breakdown by Lender" subtitle="Bar length = total limit; hover for exact figures" icon={<Landmark className="h-4 w-4 text-indigo-600" />}>
+          <LenderBars facilities={facilities} utilizedByFacility={utilizedByFacility} />
+        </ChartCard>
+        <ChartCard title="Upcoming Obligations & Debt Maturity" subtitle="All unpaid obligations by due window" icon={<CalendarClock className="h-4 w-4 text-indigo-600" />}>
+          <MaturityStackedChart payables={payables} />
+        </ChartCard>
+        <ChartCard title="Obligations by Category" subtitle="Top categories by remaining amount" icon={<Tags className="h-4 w-4 text-indigo-600" />}>
+          <CategoryBars payables={payables} categoryName={categoryName} />
+        </ChartCard>
+      </div>
+      <p className="mt-3 text-[11px] text-slate-400">All amounts in SAR equivalent (fixed FX rates). Hover or tap a chart element for exact values.</p>
+    </Modal>
+  );
+}
 
 /* ------------------------------------------------------------------ */
 /* Tab 1 — Accounts Payable                                            */
