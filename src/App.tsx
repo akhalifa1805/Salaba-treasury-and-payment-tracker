@@ -318,19 +318,81 @@ async function ensurePayeeId(companyId: string, name: string, known: NamedItem[]
   return str((data as Row).id);
 }
 
+/** Default category for bank financing rows in the unified payments schedule. */
+const BANK_CATEGORY_NAME = 'Bank Loan Repayment';
+/** Select value meaning "use Bank Loan Repayment, creating it if it doesn't exist yet". */
+const AUTO_BANK_CATEGORY = '__auto_bank_category';
+
+const findBankCategory = (categories: NamedItem[]): NamedItem | undefined =>
+  categories.find((c) => c.name.trim().toLowerCase() === BANK_CATEGORY_NAME.toLowerCase());
+
+/** Returns the id of a payment category with this name in the company, creating it if needed. */
+async function ensureCategoryId(companyId: string, name: string, known: NamedItem[]): Promise<string> {
+  const trimmed = name.trim();
+  const local = known.find((c) => c.name.trim().toLowerCase() === trimmed.toLowerCase());
+  if (local) return local.id;
+  const { data: found, error: findErr } = await supabase
+    .from('payment_categories')
+    .select('id')
+    .eq('company_id', companyId)
+    .ilike('name', trimmed)
+    .limit(1);
+  if (findErr) throw findErr;
+  if (found && found.length > 0) return str((found[0] as Row).id);
+  const { data, error } = await supabase
+    .from('payment_categories')
+    .insert({ company_id: companyId, name: trimmed })
+    .select('id')
+    .single();
+  if (error) throw error;
+  return str((data as Row).id);
+}
+
+/** Resolves a drawdown-form category selection to a category id ('' = none). */
+async function resolveDrawdownCategory(companyId: string, selection: string, known: NamedItem[]): Promise<string | null> {
+  if (!selection) return null;
+  if (selection === AUTO_BANK_CATEGORY) return ensureCategoryId(companyId, BANK_CATEGORY_NAME, known);
+  return selection;
+}
+
+/** Category dropdown for drawdowns, defaulting to "Bank Loan Repayment". */
+function DrawdownCategorySelect({
+  categories,
+  value,
+  onChange,
+}: {
+  categories: NamedItem[];
+  value: string;
+  onChange: (v: string) => void;
+}) {
+  const bank = findBankCategory(categories);
+  return (
+    <select className={inputCls} value={value} onChange={(e) => onChange(e.target.value)}>
+      {!bank && <option value={AUTO_BANK_CATEGORY}>{BANK_CATEGORY_NAME} (will be created)</option>}
+      {categories.map((c) => (
+        <option key={c.id} value={c.id}>
+          {c.name}
+        </option>
+      ))}
+      <option value="">— None —</option>
+    </select>
+  );
+}
+
 /** Inserts the unified-schedule payable that mirrors a facility drawdown's repayment. */
 async function insertBankRepaymentPayable(
   d: Drawdown,
   facility: Facility,
   payees: NamedItem[],
   userId: string,
+  categoryId: string | null,
 ): Promise<void> {
   const payeeId = await ensurePayeeId(d.company_id, facility.lender_name, payees);
   const paid = round2(Math.min(d.repayment_amount, d.is_repaid ? d.repayment_amount : d.repaid_amount));
   const { error } = await supabase.from('payables').insert({
     company_id: d.company_id,
     payee_id: payeeId,
-    category_id: null,
+    category_id: categoryId,
     due_date: d.repayment_date,
     total_amount: d.repayment_amount,
     paid_amount: paid,
@@ -962,6 +1024,7 @@ function Dashboard({
                 drawdowns={drawdowns}
                 payables={payables}
                 payees={payees}
+                categories={categories}
                 utilizedByFacility={utilizedByFacility}
                 reload={loadData}
                 notify={notify}
@@ -2064,18 +2127,34 @@ function PayablesTab({
     const linked = new Set(payables.map((p) => p.drawdown_id).filter((x): x is string => !!x));
     return drawdowns.filter((d) => !d.is_repaid && !linked.has(d.id));
   }, [payables, drawdowns]);
+  /** Bank repayment rows saved before categories were assigned to them. */
+  const uncategorizedBank = useMemo(() => payables.filter((p) => p.is_bank_repayment && !p.category_id), [payables]);
+  const syncCount = unsyncedDrawdowns.length + uncategorizedBank.length;
 
   const syncBankRepayments = async () => {
     setSyncing(true);
     let created = 0;
+    let categorized = 0;
     try {
+      const bankCategoryId = await ensureCategoryId(companyId, BANK_CATEGORY_NAME, categories);
       for (const d of unsyncedDrawdowns) {
         const f = facilityById.get(d.facility_id);
         if (!f) continue;
-        await insertBankRepaymentPayable(d, f, payees, userId);
+        await insertBankRepaymentPayable(d, f, payees, userId, bankCategoryId);
         created += 1;
       }
-      notify(`${created} bank repayment${created === 1 ? '' : 's'} added to the schedule.`);
+      if (uncategorizedBank.length > 0) {
+        const { error } = await supabase
+          .from('payables')
+          .update({ category_id: bankCategoryId })
+          .in(
+            'id',
+            uncategorizedBank.map((p) => p.id),
+          );
+        if (error) throw error;
+        categorized = uncategorizedBank.length;
+      }
+      notify(`Bank repayments synced: ${created} added to the schedule, ${categorized} assigned to "${BANK_CATEGORY_NAME}".`);
     } catch (err) {
       notify(`Sync stopped after ${created} item(s): ${errorMessage(err)}`, 'error');
     } finally {
@@ -2384,10 +2463,10 @@ function PayablesTab({
             <Wallet className="h-4 w-4 text-emerald-600" /> All Payments &amp; Bank Repayments ({visible.length})
           </h2>
           <div className="flex w-full flex-col gap-3 sm:w-auto sm:flex-row sm:flex-wrap sm:items-center">
-            {canWrite && unsyncedDrawdowns.length > 0 && (
+            {canWrite && syncCount > 0 && (
               <button type="button" className={btnSecondary} onClick={() => void syncBankRepayments()} disabled={syncing}>
                 {syncing ? <Loader2 className="h-4 w-4 animate-spin" /> : <RefreshCw className="h-4 w-4" />}
-                Sync {unsyncedDrawdowns.length} bank repayment{unsyncedDrawdowns.length === 1 ? '' : 's'}
+                Sync bank repayments ({syncCount})
               </button>
             )}
             <ExportButtons onExcel={onExcel} onPdf={onPdf} count={visible.length} />
@@ -3178,6 +3257,7 @@ function FacilitiesTab({
   drawdowns,
   payables,
   payees,
+  categories,
   utilizedByFacility,
   reload,
   notify,
@@ -3189,6 +3269,7 @@ function FacilitiesTab({
   drawdowns: Drawdown[];
   payables: Payable[];
   payees: NamedItem[];
+  categories: NamedItem[];
   utilizedByFacility: Map<string, number>;
   reload: () => Promise<void>;
   notify: Notify;
@@ -3222,6 +3303,9 @@ function FacilitiesTab({
   const [repaymentDateInput, setRepaymentDateInput] = useState(addDays(todayISO(), 90));
   const [repaymentAmountInput, setRepaymentAmountInput] = useState('');
   const [notes, setNotes] = useState('');
+  /** null = default ("Bank Loan Repayment", auto-created if missing). */
+  const [ddCategory, setDdCategory] = useState<string | null>(null);
+  const defaultBankCategory = findBankCategory(categories)?.id ?? AUTO_BANK_CATEGORY;
   const [saving, setSaving] = useState(false);
   const [busyId, setBusyId] = useState<string | null>(null);
 
@@ -3478,7 +3562,13 @@ function FacilitiesTab({
     // Automatic sync: add the repayment to the unified payments schedule.
     let synced = true;
     try {
-      await insertBankRepaymentPayable(mapDrawdown(data as Row), formFacility, payees, userId);
+      let categoryId: string | null = null;
+      try {
+        categoryId = await resolveDrawdownCategory(companyId, ddCategory ?? defaultBankCategory, categories);
+      } catch (catErr) {
+        notify(`Could not create the "${BANK_CATEGORY_NAME}" category: ${errorMessage(catErr)}`, 'error');
+      }
+      await insertBankRepaymentPayable(mapDrawdown(data as Row), formFacility, payees, userId, categoryId);
     } catch (err) {
       synced = false;
       notify(`Drawdown saved, but its repayment could not be added to the payments schedule: ${errorMessage(err)}`, 'error');
@@ -3487,6 +3577,7 @@ function FacilitiesTab({
     setPrincipal('');
     setRepaymentAmountInput('');
     setNotes('');
+    setDdCategory(null);
     await reload();
     if (synced) notify(`Drawdown added. Repayment of ${fmtMoney(calc.repaymentAmount, formFacility.currency)} scheduled for ${fmtDate(calc.repaymentDate)}.`);
   };
@@ -3832,7 +3923,11 @@ function FacilitiesTab({
               </p>
             </div>
 
-            <div className="md:col-span-2 lg:col-span-5">
+            <div className="md:col-span-1 lg:col-span-2">
+              <label className={labelCls}>Category</label>
+              <DrawdownCategorySelect categories={categories} value={ddCategory ?? defaultBankCategory} onChange={setDdCategory} />
+            </div>
+            <div className="md:col-span-1 lg:col-span-3">
               <label className={labelCls}>Notes</label>
               <input className={inputCls} value={notes} onChange={(e) => setNotes(e.target.value)} placeholder="Optional" />
             </div>
@@ -4127,6 +4222,8 @@ function FacilitiesTab({
           drawdown={editDrawdown}
           facilities={facilities}
           payees={payees}
+          categories={categories}
+          linkedCategoryId={payables.find((p) => p.drawdown_id === editDrawdown.id)?.category_id ?? null}
           utilizedByFacility={utilizedByFacility}
           hasLinkedPayable={(linkedPayableCount.get(editDrawdown.id) ?? 0) > 0}
           userId={userId}
@@ -4434,6 +4531,8 @@ function EditDrawdownModal({
   drawdown,
   facilities,
   payees,
+  categories,
+  linkedCategoryId,
   utilizedByFacility,
   hasLinkedPayable,
   userId,
@@ -4444,6 +4543,8 @@ function EditDrawdownModal({
   drawdown: Drawdown;
   facilities: Facility[];
   payees: NamedItem[];
+  categories: NamedItem[];
+  linkedCategoryId: string | null;
   utilizedByFacility: Map<string, number>;
   hasLinkedPayable: boolean;
   userId: string;
@@ -4462,6 +4563,7 @@ function EditDrawdownModal({
     drawdown.profit_rate === null ? String(impliedRate(drawdown.principal_amount, drawdown.repayment_amount, initialDuration) ?? '') : String(drawdown.profit_rate),
   );
   const [notes, setNotes] = useState(drawdown.notes);
+  const [categorySel, setCategorySel] = useState<string>(linkedCategoryId ?? findBankCategory(categories)?.id ?? AUTO_BANK_CATEGORY);
   const [busy, setBusy] = useState(false);
 
   const facility = facilities.find((f) => f.id === facilityId) ?? null;
@@ -4546,8 +4648,10 @@ function EditDrawdownModal({
     // Sync the linked row in the unified payments schedule.
     let syncError = '';
     try {
+      const categoryId = await resolveDrawdownCategory(drawdown.company_id, categorySel, categories);
       if (hasLinkedPayable) {
         const patch: Row = {
+          category_id: categoryId,
           due_date: repaymentDate,
           total_amount: r,
           paid_amount: newRepaid,
@@ -4560,7 +4664,7 @@ function EditDrawdownModal({
         const { error: pErr } = await supabase.from('payables').update(patch).eq('drawdown_id', drawdown.id);
         if (pErr) throw pErr;
       } else if (!isRepaid) {
-        await insertBankRepaymentPayable({ ...after, grant_date: grantDate, repayment_date: repaymentDate }, facility, payees, userId);
+        await insertBankRepaymentPayable({ ...after, grant_date: grantDate, repayment_date: repaymentDate }, facility, payees, userId, categoryId);
       }
     } catch (err) {
       syncError = errorMessage(err);
@@ -4615,7 +4719,11 @@ function EditDrawdownModal({
             <label className={labelCls}>Repayment Amount</label>
             <input type="number" min="0" step="0.01" className={inputCls} value={repaymentAmount} onChange={(e) => setRepaymentAmount(e.target.value)} required />
           </div>
-          <div className="sm:col-span-2 lg:col-span-4">
+          <div className="sm:col-span-2 lg:col-span-2">
+            <label className={labelCls}>Category</label>
+            <DrawdownCategorySelect categories={categories} value={categorySel} onChange={setCategorySel} />
+          </div>
+          <div className="sm:col-span-2 lg:col-span-2">
             <label className={labelCls}>Notes</label>
             <input className={inputCls} value={notes} onChange={(e) => setNotes(e.target.value)} />
           </div>
