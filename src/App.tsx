@@ -26,6 +26,7 @@ import {
   EyeOff,
   ChevronDown,
   CircleDollarSign,
+  Crown,
   FileSpreadsheet,
   FileText,
   Filter,
@@ -77,7 +78,7 @@ const supabase = createClient(
 /* Types                                                               */
 /* ------------------------------------------------------------------ */
 
-type Role = 'Admin' | 'Finance' | 'Viewer';
+type Role = 'Admin' | 'Finance' | 'Executive' | 'Viewer';
 type PayableStatus = 'Unpaid' | 'Partial' | 'Paid';
 type RecurringInterval = 'Monthly' | 'Quarterly' | 'Yearly';
 type Currency = 'SAR' | 'USD' | 'EUR' | 'AED';
@@ -152,7 +153,7 @@ type Notify = (message: string, kind?: 'success' | 'error') => void;
 /* Constants & helpers                                                 */
 /* ------------------------------------------------------------------ */
 
-const ROLES: Role[] = ['Admin', 'Finance', 'Viewer'];
+const ROLES: Role[] = ['Admin', 'Finance', 'Executive', 'Viewer'];
 const CURRENCIES: Currency[] = ['SAR', 'USD', 'EUR', 'AED'];
 const INTERVALS: RecurringInterval[] = ['Monthly', 'Quarterly', 'Yearly'];
 const INTERVAL_MONTHS: Record<RecurringInterval, number> = { Monthly: 1, Quarterly: 3, Yearly: 12 };
@@ -801,6 +802,9 @@ function Dashboard({
   reloadProfile: () => Promise<void>;
 }) {
   const isAdmin = profile.role === 'Admin';
+  const isExecutive = profile.role === 'Executive';
+  /** Admin and Executive see every company and can use the company switcher. */
+  const multiCompany = isAdmin || isExecutive;
   const canWrite = profile.role === 'Admin' || profile.role === 'Finance';
   const userId = session.user.id;
 
@@ -828,7 +832,7 @@ function Dashboard({
   /* Companies */
   const loadCompanies = useCallback(async () => {
     let query = supabase.from('companies').select('*').order('name');
-    if (!isAdmin) {
+    if (!multiCompany) {
       if (!profile.company_id) {
         setCompanies([]);
         return;
@@ -841,7 +845,7 @@ function Dashboard({
       return;
     }
     setCompanies(((data ?? []) as Row[]).map(mapCompany));
-  }, [isAdmin, profile.company_id, notify]);
+  }, [multiCompany, profile.company_id, notify]);
 
   useEffect(() => {
     void loadCompanies();
@@ -849,13 +853,17 @@ function Dashboard({
 
   // Keep the selected company valid.
   useEffect(() => {
-    if (!isAdmin) {
+    if (!multiCompany) {
       setCompanyId(profile.company_id);
       return;
     }
     if (companies.length === 0) return;
-    setCompanyId((current) => (current && companies.some((c) => c.id === current) ? current : companies[0].id));
-  }, [companies, isAdmin, profile.company_id]);
+    setCompanyId((current) => {
+      if (current && companies.some((c) => c.id === current)) return current;
+      // Prefer the user's own company (if any), otherwise the first one.
+      return companies.find((c) => c.id === profile.company_id)?.id ?? companies[0].id;
+    });
+  }, [companies, multiCompany, profile.company_id]);
 
   /* Company data */
   const loadData = useCallback(async () => {
@@ -948,7 +956,14 @@ function Dashboard({
             </div>
             <div className="min-w-0">
               <h1 className="truncate text-sm font-bold leading-tight text-slate-800 sm:text-base">Salaba Treasury &amp; Payments Tracker</h1>
-              <p className="truncate text-xs text-slate-500">{currentCompany ? currentCompany.name : 'No company selected'}</p>
+              <p className="flex items-center gap-1.5 truncate text-xs text-slate-500">
+                <span className="truncate">{currentCompany ? currentCompany.name : 'No company selected'}</span>
+                {isExecutive && (
+                  <span className="inline-flex shrink-0 items-center gap-0.5 rounded-full bg-amber-100 px-1.5 py-0.5 text-[10px] font-bold uppercase text-amber-800 ring-1 ring-inset ring-amber-300 sm:hidden">
+                    <Crown className="h-2.5 w-2.5" /> Executive
+                  </span>
+                )}
+              </p>
             </div>
           </div>
 
@@ -959,8 +974,8 @@ function Dashboard({
                 className={`${inputCls} appearance-none pl-8 pr-8`}
                 value={companyId ?? ''}
                 onChange={(e) => setCompanyId(e.target.value || null)}
-                disabled={!isAdmin}
-                title={isAdmin ? 'Switch company' : 'Your assigned company'}
+                disabled={!multiCompany}
+                title={multiCompany ? 'Switch company' : 'Your assigned company'}
               >
                 {companies.length === 0 && <option value="">No company</option>}
                 {companies.map((c) => (
@@ -985,7 +1000,13 @@ function Dashboard({
 
             <div className="hidden text-right sm:block">
               <p className="max-w-[180px] truncate text-sm font-medium leading-tight">{profile.full_name || profile.email}</p>
-              <p className="text-xs text-slate-500">{profile.role}</p>
+              {isExecutive ? (
+                <span className="mt-0.5 inline-flex items-center gap-1 rounded-full bg-gradient-to-r from-amber-100 to-yellow-50 px-2 py-0.5 text-[11px] font-bold uppercase tracking-wide text-amber-800 ring-1 ring-inset ring-amber-300">
+                  <Crown className="h-3 w-3" /> Executive
+                </span>
+              ) : (
+                <p className="text-xs text-slate-500">{profile.role}</p>
+              )}
             </div>
             <button type="button" className={btnSecondary} onClick={() => void supabase.auth.signOut()} title="Sign out">
               <LogOut className="h-4 w-4" />
@@ -999,11 +1020,13 @@ function Dashboard({
           <div className="rounded-2xl border border-amber-200 bg-amber-50 p-6 text-center text-sm text-amber-800">
             {isAdmin
               ? 'No companies exist yet. Open the Admin panel to create the first company.'
-              : 'Your account is not assigned to a company yet. Please contact an administrator.'}
+              : isExecutive
+                ? 'No companies are available to your account yet. Please ask an administrator to create a company or check access policies.'
+                : 'Your account is not assigned to a company yet. Please contact an administrator.'}
           </div>
         ) : (
           <>
-            {!canWrite && (
+            {!canWrite && !isExecutive && (
               <div className="mb-4 flex items-center gap-2 rounded-lg border border-sky-200 bg-sky-50 px-4 py-2 text-sm text-sky-800">
                 <Shield className="h-4 w-4" /> Read-only access (Viewer role).
               </div>
@@ -1012,6 +1035,8 @@ function Dashboard({
             <KpiBar {...kpis} />
 
             <InsightsPanel
+              key={isExecutive ? 'exec' : 'std'}
+              defaultOpen={isExecutive}
               payables={payables}
               facilities={facilities}
               drawdowns={drawdowns}
@@ -2074,8 +2099,9 @@ function InsightsPanel(props: {
   utilizedByFacility: Map<string, number>;
   availableCreditSAR: number;
   payeeName: Map<string, string>;
+  defaultOpen?: boolean;
 }) {
-  const [open, setOpen] = useState(false);
+  const [open, setOpen] = useState(props.defaultOpen ?? false);
   const { payables, facilities, drawdowns, utilizedByFacility, availableCreditSAR, payeeName } = props;
   const insights = useMemo(
     () => buildInsights({ payables, facilities, drawdowns, utilizedByFacility, availableCreditSAR, payeeName }),
