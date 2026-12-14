@@ -29,6 +29,7 @@ import {
   FileSpreadsheet,
   FileText,
   Filter,
+  Gauge,
   FilterX,
   Hash,
   Landmark,
@@ -38,6 +39,7 @@ import {
   LogOut,
   Pencil,
   Percent,
+  PieChart,
   Plus,
   RefreshCw,
   RotateCcw,
@@ -906,8 +908,31 @@ function Dashboard({
     const due = payables.filter((p) => p.status !== 'Paid' && p.due_date <= horizon);
     const upcoming = due.reduce((sum, p) => sum + toSAR(Math.max(0, p.total_amount - p.paid_amount), p.currency), 0);
     const overdueCount = due.filter((p) => p.due_date < todayISO()).length;
-    return { availableCredit, upcoming, coverage: availableCredit - upcoming, dueCount: due.length, overdueCount };
-  }, [facilities, payables, utilizedByFacility]);
+    const totalLimit = facilities.reduce((sum, f) => sum + toSAR(f.total_limit, f.currency), 0);
+    const totalUtilized = facilities.reduce((sum, f) => sum + toSAR(utilizedByFacility.get(f.id) ?? 0, f.currency), 0);
+    const fMap = new Map(facilities.map((f) => [f.id, f]));
+    const wr = computeWeightedRate(drawdowns, fMap);
+    return {
+      availableCredit,
+      upcoming,
+      coverage: availableCredit - upcoming,
+      dueCount: due.length,
+      overdueCount,
+      totalLimit,
+      totalUtilized,
+      utilizationPct: totalLimit > 0 ? (totalUtilized / totalLimit) * 100 : 0,
+      weightedRate: wr ? wr.rate : null,
+      weightedCount: wr ? wr.count : 0,
+    };
+  }, [facilities, payables, drawdowns, utilizedByFacility]);
+
+  const execSummary: ExecSummary = {
+    availableCredit: kpis.availableCredit,
+    upcoming: kpis.upcoming,
+    coverage: kpis.coverage,
+    weightedRate: kpis.weightedRate,
+    utilizationPct: kpis.utilizationPct,
+  };
 
   const payeeNameMap = useMemo(() => new Map(payees.map((p) => [p.id, p.name])), [payees]);
   const currentCompany = companies.find((c) => c.id === companyId) ?? null;
@@ -1007,6 +1032,7 @@ function Dashboard({
             {tab === 'payables' ? (
               <PayablesTab
                 companyName={currentCompany?.name ?? 'Company'}
+                execSummary={execSummary}
                 companyId={companyId}
                 userId={userId}
                 canWrite={canWrite}
@@ -1103,15 +1129,27 @@ function KpiBar({
   coverage,
   dueCount,
   overdueCount,
+  totalLimit,
+  totalUtilized,
+  utilizationPct,
+  weightedRate,
+  weightedCount,
 }: {
   availableCredit: number;
   upcoming: number;
   coverage: number;
   dueCount: number;
   overdueCount: number;
+  totalLimit: number;
+  totalUtilized: number;
+  utilizationPct: number;
+  weightedRate: number | null;
+  weightedCount: number;
 }) {
   const surplus = coverage >= 0;
+  const utilColor = utilizationPct >= 90 ? 'bg-red-500' : utilizationPct >= 70 ? 'bg-amber-500' : 'bg-emerald-500';
   return (
+    <div className="space-y-3">
     <div className="grid gap-4 md:grid-cols-3">
       <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
         <div className="flex items-center justify-between">
@@ -1154,6 +1192,42 @@ function KpiBar({
         </p>
       </div>
     </div>
+
+    {/* Secondary executive KPIs */}
+    <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+      <div className="rounded-xl border border-slate-200 bg-white px-4 py-3 shadow-sm">
+        <div className="flex items-center justify-between">
+          <p className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">Facility Utilization</p>
+          <Gauge className="h-4 w-4 text-slate-400" />
+        </div>
+        <p className="mt-1 text-lg font-bold text-slate-800">{utilizationPct.toFixed(1)}%</p>
+        <div className="mt-1 h-1.5 w-full overflow-hidden rounded-full bg-slate-200">
+          <div className={`h-full rounded-full ${utilColor}`} style={{ width: `${Math.min(100, utilizationPct)}%` }} />
+        </div>
+        <p className="mt-1 text-[11px] text-slate-500">
+          {fmtMoney(totalUtilized, 'SAR')} of {fmtMoney(totalLimit, 'SAR')}
+        </p>
+      </div>
+      <div className="rounded-xl border border-indigo-200 bg-indigo-50/60 px-4 py-3 shadow-sm">
+        <div className="flex items-center justify-between">
+          <p className="text-[11px] font-semibold uppercase tracking-wide text-indigo-700">Weighted Avg Financing Rate</p>
+          <Percent className="h-4 w-4 text-indigo-400" />
+        </div>
+        <p className="mt-1 text-lg font-bold text-indigo-800">{weightedRate === null ? '—' : `${weightedRate.toFixed(2)}%`}</p>
+        <p className="mt-1 text-[11px] text-indigo-600/80">
+          {weightedCount > 0 ? `Across ${weightedCount} active drawdown${weightedCount === 1 ? '' : 's'} (by outstanding principal)` : 'No active drawdowns'}
+        </p>
+      </div>
+      <div className="rounded-xl border border-slate-200 bg-white px-4 py-3 shadow-sm">
+        <div className="flex items-center justify-between">
+          <p className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">Total Available Credit</p>
+          <Wallet className="h-4 w-4 text-slate-400" />
+        </div>
+        <p className="mt-1 text-lg font-bold text-emerald-700">{fmtMoney(availableCredit, 'SAR')}</p>
+        <p className="mt-1 text-[11px] text-slate-500">{(100 - Math.min(100, utilizationPct)).toFixed(1)}% headroom on total limits</p>
+      </div>
+    </div>
+    </div>
   );
 }
 
@@ -1177,7 +1251,7 @@ const csvEscape = (v: Cell): string => {
 /** Downloads rows as a UTF-8 (BOM) CSV that opens cleanly in Excel, including Arabic text. */
 function exportCSV(filename: string, headers: string[], rows: Cell[][]): void {
   const lines = [headers, ...rows].map((r) => r.map(csvEscape).join(','));
-  const blob = new Blob(['' + lines.join('\r\n')], { type: 'text/csv;charset=utf-8;' });
+  const blob = new Blob(['\uFEFF' + lines.join('\r\n')], { type: 'text/csv;charset=utf-8;' });
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
   a.href = url;
@@ -1200,6 +1274,8 @@ function exportPDF(opts: {
   rows: Cell[][];
   numericCols: number[];
   totals: [string, string][];
+  /** Optional executive summary sections printed above the table. */
+  summary?: { title: string; cards: { label: string; value: string; sub?: string; tone?: 'good' | 'bad' | 'neutral' }[] }[];
 }): boolean {
   const w = window.open('', '_blank');
   if (!w) return false;
@@ -1234,13 +1310,36 @@ function exportPDF(opts: {
   .empty { text-align: center; color: #94a3b8; padding: 20px; }
   .totals { margin-top: 12px; display: flex; flex-wrap: wrap; gap: 8px; justify-content: flex-end; }
   .tot { border: 1px solid #cbd5e1; border-radius: 6px; padding: 6px 10px; min-width: 180px; display: flex; justify-content: space-between; gap: 12px; }
+  .exec { margin-bottom: 10px; }
+  .exec h3 { font-size: 11px; text-transform: uppercase; letter-spacing: .05em; color: #475569; margin: 0 0 6px; }
+  .cards { display: grid; grid-template-columns: repeat(5, 1fr); gap: 6px; }
+  .exec + .exec .cards { grid-template-columns: repeat(4, 1fr); }
+  .card { border: 1px solid #cbd5e1; border-radius: 6px; padding: 6px 8px; display: flex; flex-direction: column; gap: 2px; page-break-inside: avoid; }
+  .card span { font-size: 9px; text-transform: uppercase; color: #64748b; letter-spacing: .03em; }
+  .card strong { font-size: 13px; }
+  .card em { font-style: normal; font-size: 9px; color: #64748b; }
+  .card.good { border-color: #6ee7b7; background: #ecfdf5; } .card.good strong { color: #047857; }
+  .card.bad { border-color: #fca5a5; background: #fef2f2; } .card.bad strong { color: #b91c1c; }
   footer { margin-top: 18px; border-top: 1px solid #e2e8f0; padding-top: 6px; display: flex; justify-content: space-between; color: #64748b; font-size: 10px; }
   thead { display: table-header-group; }
   tr { page-break-inside: avoid; }
-  @media print { body { padding: 0; } th { -webkit-print-color-adjust: exact; print-color-adjust: exact; } tr:nth-child(even) td, .filters { -webkit-print-color-adjust: exact; print-color-adjust: exact; } }
+  @media print { .card { -webkit-print-color-adjust: exact; print-color-adjust: exact; } body { padding: 0; } th { -webkit-print-color-adjust: exact; print-color-adjust: exact; } tr:nth-child(even) td, .filters { -webkit-print-color-adjust: exact; print-color-adjust: exact; } }
 </style></head><body>
 <header><div><h1>${htmlEscape(opts.company)}</h1><h2>${htmlEscape(opts.title)}</h2></div>
 <div class="meta">Salaba Treasury &amp; Payments Tracker<br/>Exported: ${htmlEscape(exported)}<br/>Rows: ${opts.rows.length}</div></header>
+${(opts.summary ?? [])
+  .map(
+    (sec) =>
+      `<section class="exec"><h3>${htmlEscape(sec.title)}</h3><div class="cards">${sec.cards
+        .map(
+          (c) =>
+            `<div class="card ${c.tone ?? 'neutral'}"><span>${htmlEscape(c.label)}</span><strong>${htmlEscape(c.value)}</strong>${
+              c.sub ? `<em>${htmlEscape(c.sub)}</em>` : ''
+            }</div>`,
+        )
+        .join('')}</div></section>`,
+  )
+  .join('')}
 <div class="filters"><strong>Active filters:</strong> ${opts.filters.length ? opts.filters.map(htmlEscape).join(' · ') : 'None (all rows)'}</div>
 <table><thead><tr>${thead}</tr></thead><tbody>${tbody}</tbody></table>
 <div class="totals">${totals}</div>
@@ -2050,11 +2149,288 @@ function InsightsPanel(props: {
 }
 
 /* ------------------------------------------------------------------ */
+/* Executive dashboard helpers                                         */
+/* ------------------------------------------------------------------ */
+
+/** Weighted average financing rate across active drawdowns (weight = outstanding principal, SAR equiv.). */
+function computeWeightedRate(
+  drawdowns: Drawdown[],
+  facilityById: Map<string, Facility>,
+): { rate: number; count: number; weight: number } | null {
+  let w = 0;
+  let x = 0;
+  let n = 0;
+  for (const d of drawdowns) {
+    if (drawdownRemaining(d) <= 0.005) continue;
+    const r = drawdownRate(d);
+    const weight = toSAR(drawdownUtilized(d) || d.principal_amount, facilityById.get(d.facility_id)?.currency ?? 'SAR');
+    if (r === null || weight <= 0) continue;
+    x += r * weight;
+    w += weight;
+    n += 1;
+  }
+  return w > 0 ? { rate: x / w, count: n, weight: w } : null;
+}
+
+interface ObligationBucket {
+  key: string;
+  label: string;
+  hint: string;
+  from: string;
+  to: string;
+  amount: number;
+  count: number;
+  overdue: number;
+  dot: string;
+  box: string;
+  activeBox: string;
+  text: string;
+}
+
+/** Groups ALL unpaid obligations (operational + bank) into 4 due-date buckets, SAR equivalent. */
+function obligationBuckets(payables: Payable[]): ObligationBucket[] {
+  const today = todayISO();
+  const buckets: ObligationBucket[] = [
+    {
+      key: 'b0',
+      label: 'Overdue & 0–7 Days',
+      hint: 'Immediate cash required',
+      from: '',
+      to: addDays(today, 7),
+      amount: 0,
+      count: 0,
+      overdue: 0,
+      dot: 'bg-red-500',
+      box: 'border-red-200 bg-red-50',
+      activeBox: 'ring-2 ring-red-400',
+      text: 'text-red-700',
+    },
+    {
+      key: 'b1',
+      label: '8–30 Days',
+      hint: 'Plan funding',
+      from: addDays(today, 8),
+      to: addDays(today, 30),
+      amount: 0,
+      count: 0,
+      overdue: 0,
+      dot: 'bg-amber-500',
+      box: 'border-amber-200 bg-amber-50',
+      activeBox: 'ring-2 ring-amber-400',
+      text: 'text-amber-700',
+    },
+    {
+      key: 'b2',
+      label: '31–90 Days',
+      hint: 'Medium term',
+      from: addDays(today, 31),
+      to: addDays(today, 90),
+      amount: 0,
+      count: 0,
+      overdue: 0,
+      dot: 'bg-sky-500',
+      box: 'border-sky-200 bg-sky-50',
+      activeBox: 'ring-2 ring-sky-400',
+      text: 'text-sky-700',
+    },
+    {
+      key: 'b3',
+      label: '90+ Days',
+      hint: 'Long term',
+      from: addDays(today, 91),
+      to: '',
+      amount: 0,
+      count: 0,
+      overdue: 0,
+      dot: 'bg-emerald-500',
+      box: 'border-emerald-200 bg-emerald-50',
+      activeBox: 'ring-2 ring-emerald-400',
+      text: 'text-emerald-700',
+    },
+  ];
+  for (const p of payables) {
+    const rem = Math.max(0, p.total_amount - p.paid_amount);
+    if (p.status === 'Paid' || rem <= 0.005) continue;
+    const days = daysBetween(today, p.due_date);
+    const b = buckets[days <= 7 ? 0 : days <= 30 ? 1 : days <= 90 ? 2 : 3];
+    b.amount += toSAR(rem, p.currency);
+    b.count += 1;
+    if (days < 0) b.overdue += 1;
+  }
+  return buckets;
+}
+
+/** Executive figures shared by the KPI bar and the general-report PDF. */
+interface ExecSummary {
+  availableCredit: number;
+  upcoming: number;
+  coverage: number;
+  weightedRate: number | null;
+  utilizationPct: number;
+}
+
+/** Unified obligations maturity ladder; clicking a bucket filters the table to its due dates. */
+function ObligationsLadder({
+  buckets,
+  activeKey,
+  onSelect,
+}: {
+  buckets: ObligationBucket[];
+  activeKey: string | null;
+  onSelect: (b: ObligationBucket | null) => void;
+}) {
+  const total = buckets.reduce((s, b) => s + b.amount, 0);
+  const count = buckets.reduce((s, b) => s + b.count, 0);
+  return (
+    <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm sm:p-5">
+      <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+        <h2 className="flex items-center gap-2 text-sm font-bold text-slate-700">
+          <Layers className="h-4 w-4 text-emerald-600" /> Unified Obligations Maturity Ladder
+        </h2>
+        <p className="text-xs text-slate-500">
+          {count} unpaid obligation{count === 1 ? '' : 's'} · {fmtMoney(total, 'SAR')} (operational + bank, SAR equiv.)
+        </p>
+      </div>
+      {total > 0 && (
+        <div className="mb-3 flex h-3 w-full overflow-hidden rounded-full bg-slate-100">
+          {buckets.map((b) => (b.amount > 0 ? <div key={b.key} className={`h-full ${b.dot}`} style={{ width: `${(b.amount / total) * 100}%` }} /> : null))}
+        </div>
+      )}
+      <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+        {buckets.map((b) => {
+          const active = activeKey === b.key;
+          return (
+            <button
+              key={b.key}
+              type="button"
+              onClick={() => onSelect(active ? null : b)}
+              className={`rounded-xl border p-3 text-left transition hover:shadow-md ${b.box} ${active ? b.activeBox : ''}`}
+              title={active ? 'Click to clear this filter' : 'Click to filter the table to these due dates'}
+            >
+              <p className={`flex items-center gap-1.5 text-xs font-bold uppercase tracking-wide ${b.text}`}>
+                <span className={`h-2 w-2 shrink-0 rounded-full ${b.dot}`} /> {b.label}
+              </p>
+              <p className="mt-1 break-words text-base font-bold text-slate-800 sm:text-lg">{fmtMoney(b.amount, 'SAR')}</p>
+              <p className="text-xs text-slate-600">
+                {b.count} item{b.count === 1 ? '' : 's'} · {total > 0 ? ((b.amount / total) * 100).toFixed(0) : 0}%
+                {b.overdue > 0 && <span className="font-semibold text-red-600"> · {b.overdue} overdue</span>}
+              </p>
+              <p className="mt-0.5 text-[11px] text-slate-500">{active ? 'Filtering table · click to clear' : b.hint}</p>
+            </button>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
+
+/** "Obligations by Category" strip + concentration risk badges (unpaid obligations, SAR equiv.). */
+function CategoryConcentrationStrip({
+  payables,
+  categoryName,
+  partyName,
+  activeCategory,
+  onCategory,
+}: {
+  payables: Payable[];
+  categoryName: Map<string, string>;
+  partyName: (p: Payable) => string;
+  activeCategory: string | null;
+  onCategory: (name: string | null) => void;
+}) {
+  const { cats, total, risks } = useMemo(() => {
+    const byCat = new Map<string, number>();
+    const byParty = new Map<string, number>();
+    let sum = 0;
+    for (const p of payables) {
+      const rem = Math.max(0, p.total_amount - p.paid_amount);
+      if (p.status === 'Paid' || rem <= 0.005) continue;
+      const v = toSAR(rem, p.currency);
+      const cat = categoryName.get(p.category_id ?? '') ?? '— None —';
+      byCat.set(cat, (byCat.get(cat) ?? 0) + v);
+      const party = partyName(p);
+      byParty.set(party, (byParty.get(party) ?? 0) + v);
+      sum += v;
+    }
+    const sorted = [...byCat.entries()].sort((a, b) => b[1] - a[1]);
+    const top = sorted.slice(0, 6);
+    const rest = sorted.slice(6).reduce((s, [, v]) => s + v, 0);
+    const list = top.map(([name, v]) => ({ name, v, other: false }));
+    if (rest > 0) list.push({ name: `Others (${sorted.length - 6})`, v: rest, other: true });
+    const riskList = [...byParty.entries()]
+      .filter(([, v]) => sum > 0 && v / sum > 0.35)
+      .sort((a, b) => b[1] - a[1])
+      .map(([name, v]) => ({ name, share: (v / sum) * 100, v }));
+    return { cats: list, total: sum, risks: riskList };
+  }, [payables, categoryName, partyName]);
+
+  if (total <= 0) return null;
+  return (
+    <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm sm:p-5">
+      <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+        <h2 className="flex items-center gap-2 text-sm font-bold text-slate-700">
+          <PieChart className="h-4 w-4 text-emerald-600" /> Obligations by Category
+        </h2>
+        <div className="flex flex-wrap gap-2">
+          {risks.length === 0 ? (
+            <span className="inline-flex items-center gap-1 rounded-full bg-emerald-50 px-2.5 py-1 text-xs font-semibold text-emerald-700">
+              <CheckCircle2 className="h-3.5 w-3.5" /> No payee/bank above 35%
+            </span>
+          ) : (
+            risks.map((r) => (
+              <span
+                key={r.name}
+                className="inline-flex items-center gap-1 rounded-full bg-red-100 px-2.5 py-1 text-xs font-semibold text-red-700 ring-1 ring-inset ring-red-600/20"
+                title={`${fmtMoney(r.v, 'SAR')} of ${fmtMoney(total, 'SAR')} unpaid obligations`}
+              >
+                <AlertTriangle className="h-3.5 w-3.5" /> Concentration Risk: {r.name} {r.share.toFixed(0)}%
+              </span>
+            ))
+          )}
+        </div>
+      </div>
+      <div className="mb-3 flex h-2.5 w-full overflow-hidden rounded-full bg-slate-100">
+        {cats.map((c, i) => (
+          <div key={c.name} className={`h-full ${CAT_COLORS[i % CAT_COLORS.length]}`} style={{ width: `${(c.v / total) * 100}%` }} title={c.name} />
+        ))}
+      </div>
+      <div className="-mx-1 flex gap-2 overflow-x-auto px-1 pb-1 [scrollbar-width:thin]">
+        {cats.map((c, i) => {
+          const active = activeCategory === c.name;
+          return (
+            <button
+              key={c.name}
+              type="button"
+              disabled={c.other}
+              onClick={() => onCategory(active ? null : c.name)}
+              className={`min-w-[150px] shrink-0 rounded-xl border px-3 py-2 text-left transition ${
+                active ? 'border-indigo-300 bg-indigo-50 ring-2 ring-indigo-300' : 'border-slate-200 bg-slate-50 hover:bg-white'
+              } disabled:cursor-default`}
+              title={c.other ? undefined : active ? 'Click to clear category filter' : 'Click to filter the table to this category'}
+            >
+              <p className="flex items-center gap-1.5 truncate text-xs font-semibold text-slate-600">
+                <span className={`h-2 w-2 shrink-0 rounded-full ${CAT_COLORS[i % CAT_COLORS.length]}`} />
+                <span className="truncate">{c.name}</span>
+              </p>
+              <p className="text-sm font-bold text-slate-800">{fmtMoney(c.v, 'SAR')}</p>
+              <p className="text-xs text-slate-500">{((c.v / total) * 100).toFixed(1)}% of unpaid</p>
+            </button>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
+
+const CAT_COLORS = ['bg-indigo-500', 'bg-emerald-500', 'bg-amber-500', 'bg-sky-500', 'bg-rose-500', 'bg-violet-500', 'bg-slate-400'];
+
+/* ------------------------------------------------------------------ */
 /* Tab 1 — Accounts Payable                                            */
 /* ------------------------------------------------------------------ */
 
 function PayablesTab({
   companyName,
+  execSummary,
   companyId,
   userId,
   canWrite,
@@ -2077,6 +2453,7 @@ function PayablesTab({
   reload: () => Promise<void>;
   notify: Notify;
   companyName: string;
+  execSummary: ExecSummary;
 }) {
   const [payeeId, setPayeeId] = useState('');
   const [categoryId, setCategoryId] = useState('');
@@ -2228,6 +2605,17 @@ function PayablesTab({
     [baseRows, payCols, payFilters.state],
   );
 
+  /* Executive views (always computed from ALL unpaid obligations, not the filtered table) */
+  const buckets = useMemo(() => obligationBuckets(payables), [payables]);
+  const dueFilter = payFilters.state.due;
+  const activeBucket =
+    dueFilter && dueFilter.kind === 'date' ? buckets.find((b) => b.label === dueFilter.preset && b.from === dueFilter.from && b.to === dueFilter.to)?.key ?? null : null;
+  const selectBucket = (b: ObligationBucket | null) => {
+    payFilters.setCol('due', b ? { kind: 'date', from: b.from, to: b.to, preset: b.label } : undefined);
+  };
+  const catFilter = payFilters.state.category;
+  const activeCategory = catFilter && catFilter.kind === 'set' && catFilter.values.length === 1 ? catFilter.values[0] : null;
+
   const searchChip = search.trim() ? [{ key: '__search', label: `Search: "${search.trim()}"`, onRemove: () => setSearch('') }] : [];
   const clearAll = () => {
     payFilters.clearAll();
@@ -2263,6 +2651,31 @@ function PayablesTab({
       headers: exportHeaders,
       rows: exportRows(),
       numericCols: [7, 8, 9],
+      summary: [
+        {
+          title: 'Executive Treasury Summary (SAR equivalent)',
+          cards: [
+            { label: 'Available Credit Facilities', value: fmtMoney(execSummary.availableCredit, 'SAR'), sub: `Utilization ${execSummary.utilizationPct.toFixed(1)}%` },
+            { label: '30-Day Obligations', value: fmtMoney(execSummary.upcoming, 'SAR'), sub: 'Incl. overdue' },
+            {
+              label: execSummary.coverage >= 0 ? 'Net Liquidity Surplus' : 'Net Liquidity Shortfall',
+              value: `${execSummary.coverage >= 0 ? '+' : '−'}${fmtMoney(Math.abs(execSummary.coverage), 'SAR')}`,
+              tone: execSummary.coverage >= 0 ? 'good' : 'bad',
+            },
+            { label: 'Weighted Avg Debt Cost', value: execSummary.weightedRate === null ? '—' : `${execSummary.weightedRate.toFixed(2)}%`, sub: 'Active drawdowns' },
+            { label: 'Total Unpaid Obligations', value: fmtMoney(buckets.reduce((s2, b) => s2 + b.amount, 0), 'SAR'), sub: `${buckets.reduce((s2, b) => s2 + b.count, 0)} items` },
+          ],
+        },
+        {
+          title: 'Unified Obligations Maturity Ladder',
+          cards: buckets.map((b, i) => ({
+            label: b.label,
+            value: fmtMoney(b.amount, 'SAR'),
+            sub: `${b.count} item(s)${b.overdue ? ` · ${b.overdue} overdue` : ''}`,
+            tone: i === 0 && b.amount > 0 ? ('bad' as const) : ('neutral' as const),
+          })),
+        },
+      ],
       totals: [
         ['Items', String(visible.length)],
         ['Total', sumByCurrency(visible.map((p) => ({ amount: p.total_amount, currency: p.currency })))],
@@ -2460,6 +2873,15 @@ function PayablesTab({
           </div>
         </form>
       )}
+
+      <ObligationsLadder buckets={buckets} activeKey={activeBucket} onSelect={selectBucket} />
+      <CategoryConcentrationStrip
+        payables={payables}
+        categoryName={categoryName}
+        partyName={partyName}
+        activeCategory={activeCategory}
+        onCategory={(name) => payFilters.setCol('category', name ? { kind: 'set', values: [name] } : undefined)}
+      />
 
       <div className="rounded-2xl border border-slate-200 bg-white shadow-sm">
         <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 px-4 py-3 sm:px-5">
@@ -3930,21 +4352,7 @@ function FacilitiesTab({
   const cur = formFacility?.currency;
 
   /** Weighted average financing rate across active drawdowns (weight = outstanding principal, SAR equiv.). */
-  const weightedRate = useMemo(() => {
-    let w = 0;
-    let x = 0;
-    let n = 0;
-    for (const d of drawdowns) {
-      if (drawdownRemaining(d) <= 0.005) continue;
-      const r = drawdownRate(d);
-      const weight = toSAR(drawdownUtilized(d) || d.principal_amount, facilityById.get(d.facility_id)?.currency ?? 'SAR');
-      if (r === null || weight <= 0) continue;
-      x += r * weight;
-      w += weight;
-      n += 1;
-    }
-    return w > 0 ? { rate: x / w, count: n, weight: w } : null;
-  }, [drawdowns, facilityById]);
+  const weightedRate = useMemo(() => computeWeightedRate(drawdowns, facilityById), [drawdowns, facilityById]);
 
   return (
     <div className="space-y-6">
