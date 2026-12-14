@@ -30,14 +30,18 @@ import {
   FileText,
   Filter,
   FilterX,
+  Hash,
   Landmark,
+  Layers,
   Lightbulb,
   Loader2,
   LogOut,
   Pencil,
+  Percent,
   Plus,
   RefreshCw,
   RotateCcw,
+  Scale,
   Search,
   Settings2,
   Shield,
@@ -3248,6 +3252,257 @@ function PaymentModal({
 /* Tab 2 — Credit Facilities & Drawdowns                               */
 /* ------------------------------------------------------------------ */
 
+/* ------------------------------------------------------------------ */
+/* Executive treasury tools (Credit Facilities tab)                    */
+/* ------------------------------------------------------------------ */
+
+/** Profit rate of a drawdown: stored rate, else implied annual rate (360-day basis). */
+const drawdownRate = (d: Drawdown): number | null =>
+  d.profit_rate ?? impliedRate(d.principal_amount, d.repayment_amount, d.duration_days ?? daysBetween(d.grant_date, d.repayment_date));
+
+/** Principal-weighted historical average profit rate of a facility (null if it has no rated drawdowns). */
+const facilityAvgRate = (facilityId: string, drawdowns: Drawdown[]): number | null => {
+  let w = 0;
+  let x = 0;
+  for (const d of drawdowns) {
+    if (d.facility_id !== facilityId) continue;
+    const r = drawdownRate(d);
+    if (r === null || d.principal_amount <= 0) continue;
+    x += r * d.principal_amount;
+    w += d.principal_amount;
+  }
+  return w > 0 ? x / w : null;
+};
+
+/* Bank reference stored as a prefix inside drawdown notes: "[Bank Ref: ABC-123] free text" */
+const BANK_REF_RE = /^\s*\[Bank Ref:\s*([^\]]*)\]\s*/i;
+const parseDrawdownNotes = (notes: string): { ref: string; text: string } => {
+  const m = notes.match(BANK_REF_RE);
+  return m ? { ref: m[1].trim(), text: notes.slice(m[0].length).trim() } : { ref: '', text: notes.trim() };
+};
+const composeDrawdownNotes = (ref: string, text: string): string => {
+  const r = ref.replace(/[[\]]/g, '').trim();
+  const t = text.trim();
+  return r ? `[Bank Ref: ${r}]${t ? ` ${t}` : ''}` : t;
+};
+
+function BankRefBadge({ refNo }: { refNo: string }) {
+  if (!refNo) return null;
+  return (
+    <span className="inline-flex max-w-full items-center gap-1 rounded bg-indigo-50 px-1.5 py-0.5 text-[11px] font-semibold text-indigo-700" title="Bank Reference #">
+      <Hash className="h-3 w-3 shrink-0" />
+      <span className="truncate">{refNo}</span>
+    </span>
+  );
+}
+
+/** 4-bucket debt maturity ladder for active (unpaid) drawdowns, in SAR equivalent. */
+function MaturityLadder({ drawdowns, facilityById }: { drawdowns: Drawdown[]; facilityById: Map<string, Facility> }) {
+  const buckets = useMemo(() => {
+    const defs = [
+      { key: '0-7', label: '0–7 Days', sub: 'incl. overdue', cls: 'bg-red-500', text: 'text-red-700', box: 'border-red-200 bg-red-50' },
+      { key: '8-30', label: '8–30 Days', sub: '', cls: 'bg-amber-500', text: 'text-amber-700', box: 'border-amber-200 bg-amber-50' },
+      { key: '31-90', label: '31–90 Days', sub: '', cls: 'bg-sky-500', text: 'text-sky-700', box: 'border-sky-200 bg-sky-50' },
+      { key: '90+', label: '90+ Days', sub: '', cls: 'bg-emerald-500', text: 'text-emerald-700', box: 'border-emerald-200 bg-emerald-50' },
+    ].map((b) => ({ ...b, amount: 0, count: 0, overdue: 0 }));
+    const today = todayISO();
+    for (const d of drawdowns) {
+      const rem = drawdownRemaining(d);
+      if (rem <= 0.005) continue;
+      const days = daysBetween(today, d.repayment_date);
+      const idx = days <= 7 ? 0 : days <= 30 ? 1 : days <= 90 ? 2 : 3;
+      const b = defs[idx];
+      b.amount += toSAR(rem, facilityById.get(d.facility_id)?.currency ?? 'SAR');
+      b.count += 1;
+      if (days < 0) b.overdue += 1;
+    }
+    return defs;
+  }, [drawdowns, facilityById]);
+  const total = buckets.reduce((s, b) => s + b.amount, 0);
+  const count = buckets.reduce((s, b) => s + b.count, 0);
+
+  return (
+    <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm sm:p-5">
+      <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+        <h2 className="flex items-center gap-2 text-sm font-bold text-slate-700">
+          <Layers className="h-4 w-4 text-emerald-600" /> Debt Maturity Ladder
+        </h2>
+        <p className="text-xs text-slate-500">
+          {count} active drawdown{count === 1 ? '' : 's'} · {fmtMoney(total, 'SAR')} outstanding (SAR equiv.)
+        </p>
+      </div>
+      {count === 0 ? (
+        <p className="rounded-lg bg-slate-50 px-3 py-6 text-center text-sm text-slate-400">No active bank drawdowns.</p>
+      ) : (
+        <>
+          <div className="mb-3 flex h-3 w-full overflow-hidden rounded-full bg-slate-100">
+            {buckets.map((b) =>
+              b.amount > 0 ? (
+                <div
+                  key={b.key}
+                  className={`h-full ${b.cls}`}
+                  style={{ width: `${(b.amount / total) * 100}%` }}
+                  title={`${b.label}: ${fmtMoney(b.amount, 'SAR')}`}
+                />
+              ) : null,
+            )}
+          </div>
+          <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+            {buckets.map((b) => (
+              <div key={b.key} className={`rounded-xl border p-3 ${b.box}`}>
+                <p className={`flex items-center gap-1.5 text-xs font-bold uppercase tracking-wide ${b.text}`}>
+                  <span className={`h-2 w-2 rounded-full ${b.cls}`} /> {b.label}
+                </p>
+                <p className="mt-1 break-words text-base font-bold text-slate-800 sm:text-lg">{fmtMoney(b.amount, 'SAR')}</p>
+                <p className="text-xs text-slate-600">
+                  {b.count} drawdown{b.count === 1 ? '' : 's'} · {total > 0 ? ((b.amount / total) * 100).toFixed(0) : 0}%
+                  {b.overdue > 0 && <span className="font-semibold text-red-600"> · {b.overdue} overdue</span>}
+                </p>
+              </div>
+            ))}
+          </div>
+        </>
+      )}
+    </div>
+  );
+}
+
+/** Ranks facilities with enough headroom by estimated financing cost for a planned drawdown. */
+function CostAdvisor({
+  facilities,
+  drawdowns,
+  utilizedByFacility,
+}: {
+  facilities: Facility[];
+  drawdowns: Drawdown[];
+  utilizedByFacility: Map<string, number>;
+}) {
+  const [amount, setAmount] = useState('');
+  const [days, setDays] = useState('90');
+  const [fallbackRate, setFallbackRate] = useState('');
+
+  const amt = round2(num(amount));
+  const d = Math.max(0, Math.round(num(days)));
+
+  const result = useMemo(() => {
+    const rows = facilities.map((f) => {
+      const availableSAR = toSAR(Math.max(0, f.total_limit - (utilizedByFacility.get(f.id) ?? 0)), f.currency);
+      const hist = facilityAvgRate(f.id, drawdowns);
+      const rate = hist ?? (fallbackRate.trim() !== '' ? num(fallbackRate) : null);
+      const profit = rate === null ? null : amt * (rate / 100) * (d / 360);
+      const fee = amt * (f.admin_fee_rate / 100);
+      return {
+        f,
+        availableSAR,
+        rate,
+        rateSource: hist !== null ? 'Historical avg' : rate !== null ? 'Assumed' : 'No history',
+        profit,
+        fee,
+        cost: profit === null ? null : profit + fee,
+        eligible: availableSAR + 0.005 >= amt,
+      };
+    });
+    const ranked = rows.filter((r) => r.eligible && r.cost !== null).sort((a, b) => (a.cost as number) - (b.cost as number));
+    const unrated = rows.filter((r) => r.eligible && r.cost === null);
+    const ineligible = rows.filter((r) => !r.eligible);
+    return { ranked, unrated, ineligible };
+  }, [facilities, drawdowns, utilizedByFacility, amt, d, fallbackRate]);
+
+  const ready = amt > 0 && d > 0;
+  const best = result.ranked[0];
+  const worst = result.ranked[result.ranked.length - 1];
+
+  return (
+    <div className="rounded-2xl border border-indigo-200 bg-gradient-to-br from-indigo-50 via-white to-white p-4 shadow-sm sm:p-5">
+      <h2 className="mb-1 flex items-center gap-2 text-sm font-bold text-slate-700">
+        <Scale className="h-4 w-4 text-indigo-600" /> Smart Drawdown Cost Advisor
+      </h2>
+      <p className="mb-4 text-xs text-slate-500">
+        Estimated cost = Amount × Rate ÷ 100 × Days ÷ 360 + Amount × Admin Fee %. Rate = each lender&apos;s principal-weighted historical average.
+      </p>
+      <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+        <div>
+          <label className={labelCls}>Borrowing Amount (SAR)</label>
+          <input type="number" min="0" step="0.01" inputMode="decimal" className={inputCls} value={amount} onChange={(e) => setAmount(e.target.value)} placeholder="e.g. 1,000,000" />
+        </div>
+        <div>
+          <label className={labelCls}>Duration (Days)</label>
+          <input type="number" min="1" step="1" inputMode="numeric" className={inputCls} value={days} onChange={(e) => setDays(e.target.value)} />
+        </div>
+        <div>
+          <label className={labelCls}>Assumed Rate % (no history)</label>
+          <input type="number" min="0" step="0.0001" inputMode="decimal" className={inputCls} value={fallbackRate} onChange={(e) => setFallbackRate(e.target.value)} placeholder="Optional" />
+        </div>
+      </div>
+
+      {!ready ? (
+        <p className="mt-4 rounded-lg bg-white/70 px-3 py-4 text-center text-sm text-slate-400">Enter an amount and duration to compare lenders.</p>
+      ) : (
+        <div className="mt-4 space-y-2">
+          {result.ranked.length === 0 && result.unrated.length === 0 && (
+            <p className="rounded-lg bg-red-50 px-3 py-3 text-sm text-red-700">No facility has enough available balance for {fmtMoney(amt, 'SAR')}.</p>
+          )}
+          {result.ranked.map((r, i) => {
+            const isBest = i === 0;
+            const extra = best && r.cost !== null && best.cost !== null ? r.cost - best.cost : 0;
+            return (
+              <div
+                key={r.f.id}
+                className={`flex flex-col gap-2 rounded-xl border p-3 sm:flex-row sm:items-center sm:justify-between ${
+                  isBest ? 'border-emerald-300 bg-emerald-50' : 'border-slate-200 bg-white'
+                }`}
+              >
+                <div className="min-w-0">
+                  <p className="flex flex-wrap items-center gap-2 text-sm font-semibold text-slate-800">
+                    <span className="flex h-5 w-5 items-center justify-center rounded-full bg-slate-800 text-[11px] text-white">{i + 1}</span>
+                    {r.f.lender_name}
+                    {isBest && (
+                      <span className="rounded-full bg-emerald-600 px-2 py-0.5 text-[11px] font-bold text-white">Lowest Cost · Recommended</span>
+                    )}
+                    {!isBest && i === result.ranked.length - 1 && result.ranked.length > 1 && (
+                      <span className="rounded-full bg-red-100 px-2 py-0.5 text-[11px] font-bold text-red-700">Highest Cost</span>
+                    )}
+                  </p>
+                  <p className="mt-0.5 text-xs text-slate-500">
+                    Rate {(r.rate as number).toFixed(2)}% ({r.rateSource}) · Admin fee {r.f.admin_fee_rate.toFixed(2)}% · Available{' '}
+                    {fmtMoney(r.availableSAR, 'SAR')}
+                  </p>
+                </div>
+                <div className="shrink-0 text-left sm:text-right">
+                  <p className="text-base font-bold text-slate-800">{fmtMoney(r.cost as number, 'SAR')}</p>
+                  <p className="text-xs text-slate-500">
+                    Profit {fmtMoney(r.profit as number)} + Fee {fmtMoney(r.fee)}
+                  </p>
+                  {isBest && worst && worst !== best && worst.cost !== null && best.cost !== null ? (
+                    <p className="text-xs font-semibold text-emerald-700">Saves {fmtMoney(worst.cost - best.cost, 'SAR')} vs highest</p>
+                  ) : !isBest ? (
+                    <p className="text-xs font-semibold text-red-600">+{fmtMoney(extra, 'SAR')} vs recommended</p>
+                  ) : null}
+                </div>
+              </div>
+            );
+          })}
+          {result.unrated.map((r) => (
+            <div key={r.f.id} className="flex flex-col gap-1 rounded-xl border border-dashed border-slate-300 bg-white p-3 text-sm sm:flex-row sm:items-center sm:justify-between">
+              <span className="font-semibold text-slate-700">{r.f.lender_name}</span>
+              <span className="text-xs text-slate-500">
+                No rate history — enter an assumed rate to rank it · Admin fee {r.f.admin_fee_rate.toFixed(2)}% ({fmtMoney(r.fee, 'SAR')})
+              </span>
+            </div>
+          ))}
+          {result.ineligible.length > 0 && (
+            <p className="pt-1 text-xs text-slate-400">
+              Insufficient balance:{' '}
+              {result.ineligible.map((r) => `${r.f.lender_name} (${fmtMoney(r.availableSAR, 'SAR')} available)`).join(' · ')}
+            </p>
+          )}
+          <p className="pt-1 text-[11px] text-slate-400">Amounts in SAR equivalent. Estimates only; confirm pricing with each bank.</p>
+        </div>
+      )}
+    </div>
+  );
+}
+
 function FacilitiesTab({
   companyName,
   companyId,
@@ -3303,6 +3558,7 @@ function FacilitiesTab({
   const [repaymentDateInput, setRepaymentDateInput] = useState(addDays(todayISO(), 90));
   const [repaymentAmountInput, setRepaymentAmountInput] = useState('');
   const [notes, setNotes] = useState('');
+  const [bankRef, setBankRef] = useState('');
   /** null = default ("Bank Loan Repayment", auto-created if missing). */
   const [ddCategory, setDdCategory] = useState<string | null>(null);
   const defaultBankCategory = findBankCategory(categories)?.id ?? AUTO_BANK_CATEGORY;
@@ -3430,6 +3686,7 @@ function FacilitiesTab({
     'Profit Margin',
     'Utilized',
     'Status',
+    'Bank Ref #',
     'Notes',
   ];
   const ddRows = (): Cell[][] =>
@@ -3452,7 +3709,8 @@ function FacilitiesTab({
         round2(d.repayment_amount - d.principal_amount),
         round2(drawdownUtilized(d)),
         ddStatus(d),
-        d.notes,
+        parseDrawdownNotes(d.notes).ref,
+        parseDrawdownNotes(d.notes).text,
       ];
     });
   const ddExcel = () => exportCSV(`Salaba_${fileSlug(companyName)}_Drawdowns_${todayISO()}.csv`, ddHeaders, ddRows());
@@ -3548,7 +3806,7 @@ function FacilitiesTab({
         profit_rate: calc.profitRate,
         duration_days: calc.durationDays,
         is_repaid: false,
-        notes: notes.trim(),
+        notes: composeDrawdownNotes(bankRef, notes),
         created_by: userId,
       })
       .select('*')
@@ -3577,6 +3835,7 @@ function FacilitiesTab({
     setPrincipal('');
     setRepaymentAmountInput('');
     setNotes('');
+    setBankRef('');
     setDdCategory(null);
     await reload();
     if (synced) notify(`Drawdown added. Repayment of ${fmtMoney(calc.repaymentAmount, formFacility.currency)} scheduled for ${fmtDate(calc.repaymentDate)}.`);
@@ -3670,6 +3929,23 @@ function FacilitiesTab({
 
   const cur = formFacility?.currency;
 
+  /** Weighted average financing rate across active drawdowns (weight = outstanding principal, SAR equiv.). */
+  const weightedRate = useMemo(() => {
+    let w = 0;
+    let x = 0;
+    let n = 0;
+    for (const d of drawdowns) {
+      if (drawdownRemaining(d) <= 0.005) continue;
+      const r = drawdownRate(d);
+      const weight = toSAR(drawdownUtilized(d) || d.principal_amount, facilityById.get(d.facility_id)?.currency ?? 'SAR');
+      if (r === null || weight <= 0) continue;
+      x += r * weight;
+      w += weight;
+      n += 1;
+    }
+    return w > 0 ? { rate: x / w, count: n, weight: w } : null;
+  }, [drawdowns, facilityById]);
+
   return (
     <div className="space-y-6">
       {/* Lender summary */}
@@ -3677,6 +3953,18 @@ function FacilitiesTab({
         <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 px-4 py-3 sm:px-5">
           <h2 className="flex items-center gap-2 text-sm font-bold text-slate-700">
             <Landmark className="h-4 w-4 text-emerald-600" /> Lender Summary
+            <span
+              className="inline-flex items-center gap-1 rounded-full border border-indigo-200 bg-indigo-50 px-2.5 py-1 text-xs font-semibold text-indigo-700"
+              title={
+                weightedRate
+                  ? `Weighted by outstanding principal of ${weightedRate.count} active drawdown(s): ${fmtMoney(weightedRate.weight, 'SAR')} (SAR equiv.)`
+                  : 'No active drawdowns with a known rate'
+              }
+            >
+              <Percent className="h-3.5 w-3.5" />
+              Weighted Avg Rate: {weightedRate ? `${weightedRate.rate.toFixed(2)}%` : '—'}
+              {weightedRate && <span className="font-normal text-indigo-500">· {weightedRate.count} active</span>}
+            </span>
           </h2>
           <div className="flex w-full flex-col gap-2 sm:w-auto sm:flex-row sm:flex-wrap sm:items-center">
             <ExportButtons onExcel={facExcel} onPdf={facPdf} count={visibleFacilities.length} />
@@ -3831,6 +4119,10 @@ function FacilitiesTab({
         </div>
       </div>
 
+      {/* Executive treasury tools */}
+      <MaturityLadder drawdowns={drawdowns} facilityById={facilityById} />
+      {facilities.length > 0 && <CostAdvisor facilities={facilities} drawdowns={drawdowns} utilizedByFacility={utilizedByFacility} />}
+
       {/* Drawdown form with 2-mode calculator */}
       {canWrite && facilities.length > 0 && (
         <form onSubmit={submitDrawdown} className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm sm:p-5">
@@ -3927,7 +4219,11 @@ function FacilitiesTab({
               <label className={labelCls}>Category</label>
               <DrawdownCategorySelect categories={categories} value={ddCategory ?? defaultBankCategory} onChange={setDdCategory} />
             </div>
-            <div className="md:col-span-1 lg:col-span-3">
+            <div className="md:col-span-1 lg:col-span-1">
+              <label className={labelCls}>Bank Reference #</label>
+              <input className={inputCls} value={bankRef} onChange={(e) => setBankRef(e.target.value)} placeholder="e.g. TRF-2026-0147" />
+            </div>
+            <div className="md:col-span-1 lg:col-span-2">
               <label className={labelCls}>Notes</label>
               <input className={inputCls} value={notes} onChange={(e) => setNotes(e.target.value)} placeholder="Optional" />
             </div>
@@ -3996,7 +4292,19 @@ function FacilitiesTab({
                     <tr key={d.id} className={`hover:bg-slate-50 ${d.is_repaid ? 'text-slate-400' : ''}`}>
                       <td className="whitespace-nowrap px-4 py-3 font-medium" title={d.notes || undefined}>
                         {f?.lender_name ?? '—'}
-                        {d.notes && <p className="max-w-[180px] truncate text-xs font-normal text-slate-400">{d.notes}</p>}
+                        {(() => {
+                          const n = parseDrawdownNotes(d.notes);
+                          return (
+                            <>
+                              {n.ref && (
+                                <div className="mt-0.5 max-w-[180px]">
+                                  <BankRefBadge refNo={n.ref} />
+                                </div>
+                              )}
+                              {n.text && <p className="max-w-[180px] truncate text-xs font-normal text-slate-400">{n.text}</p>}
+                            </>
+                          );
+                        })()}
                       </td>
                       <td className="whitespace-nowrap px-4 py-3">{fmtDate(d.grant_date)}</td>
                       <td className="whitespace-nowrap px-4 py-3 text-right">{fmtMoney(d.principal_amount, c)}</td>
@@ -4114,7 +4422,15 @@ function FacilitiesTab({
                   <div className="flex items-start justify-between gap-2">
                     <div className="min-w-0">
                       <p className="break-words text-base font-semibold text-slate-800">{f?.lender_name ?? '—'}</p>
-                      {d.notes && <p className="break-words text-xs text-slate-500">{d.notes}</p>}
+                      {(() => {
+                        const n = parseDrawdownNotes(d.notes);
+                        return (
+                          <>
+                            {n.ref && <BankRefBadge refNo={n.ref} />}
+                            {n.text && <p className="break-words text-xs text-slate-500">{n.text}</p>}
+                          </>
+                        );
+                      })()}
                     </div>
                     {d.is_repaid ? (
                       <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-emerald-100 px-2 py-0.5 text-xs font-semibold text-emerald-700">
@@ -4562,7 +4878,8 @@ function EditDrawdownModal({
   const [rate, setRate] = useState(
     drawdown.profit_rate === null ? String(impliedRate(drawdown.principal_amount, drawdown.repayment_amount, initialDuration) ?? '') : String(drawdown.profit_rate),
   );
-  const [notes, setNotes] = useState(drawdown.notes);
+  const [notes, setNotes] = useState(parseDrawdownNotes(drawdown.notes).text);
+  const [bankRef, setBankRef] = useState(parseDrawdownNotes(drawdown.notes).ref);
   const [categorySel, setCategorySel] = useState<string>(linkedCategoryId ?? findBankCategory(categories)?.id ?? AUTO_BANK_CATEGORY);
   const [busy, setBusy] = useState(false);
 
@@ -4636,7 +4953,7 @@ function EditDrawdownModal({
         is_repaid: isRepaid,
         duration_days: days,
         profit_rate: rate.trim() === '' ? null : num(rate),
-        notes: notes.trim(),
+        notes: composeDrawdownNotes(bankRef, notes),
       })
       .eq('id', drawdown.id);
     if (error) {
@@ -4719,11 +5036,15 @@ function EditDrawdownModal({
             <label className={labelCls}>Repayment Amount</label>
             <input type="number" min="0" step="0.01" className={inputCls} value={repaymentAmount} onChange={(e) => setRepaymentAmount(e.target.value)} required />
           </div>
-          <div className="sm:col-span-2 lg:col-span-2">
+          <div className="lg:col-span-2">
             <label className={labelCls}>Category</label>
             <DrawdownCategorySelect categories={categories} value={categorySel} onChange={setCategorySel} />
           </div>
-          <div className="sm:col-span-2 lg:col-span-2">
+          <div className="lg:col-span-2">
+            <label className={labelCls}>Bank Reference #</label>
+            <input className={inputCls} value={bankRef} onChange={(e) => setBankRef(e.target.value)} placeholder="e.g. TRF-2026-0147" />
+          </div>
+          <div className="sm:col-span-2 lg:col-span-4">
             <label className={labelCls}>Notes</label>
             <input className={inputCls} value={notes} onChange={(e) => setNotes(e.target.value)} />
           </div>
