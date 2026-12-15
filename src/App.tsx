@@ -11,7 +11,7 @@
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import type { FormEvent, ReactNode } from 'react';
+import type { FormEvent, MouseEvent as ReactMouseEvent, ReactNode } from 'react';
 import { createClient } from '@supabase/supabase-js';
 import type { Session } from '@supabase/supabase-js';
 import {
@@ -38,6 +38,8 @@ import {
   Layers,
   Lightbulb,
   Loader2,
+  Lock,
+  LockOpen,
   LogOut,
   Pencil,
   Percent,
@@ -49,6 +51,7 @@ import {
   Search,
   Settings2,
   Shield,
+  Snowflake,
   Sparkles,
   Tags,
   Trash2,
@@ -130,6 +133,10 @@ interface Facility {
   total_limit: number;
   admin_fee_rate: number;
   currency: Currency;
+  /** Facility contract under renewal/review: unused limit is not usable and no new drawdowns allowed. */
+  is_frozen: boolean;
+  freeze_reason: string | null;
+  frozen_at: string | null;
 }
 
 interface Drawdown {
@@ -268,7 +275,15 @@ const mapFacility = (r: Row): Facility => ({
   total_limit: num(r.total_limit),
   admin_fee_rate: num(r.admin_fee_rate),
   currency: asCurrency(r.currency),
+  is_frozen: Boolean(r.is_frozen),
+  freeze_reason: strOrNull(r.freeze_reason),
+  frozen_at: strOrNull(r.frozen_at),
 });
+/** Effective usable headroom of a facility: always 0 while frozen, otherwise the unused limit (never negative). */
+const effectiveAvailable = (f: Facility, utilized: number): number => (f.is_frozen ? 0 : Math.max(0, f.total_limit - utilized));
+/** Signed unused limit for tables (negative = over limit); 0 while frozen. */
+const displayAvailable = (f: Facility, utilized: number): number => (f.is_frozen ? 0 : f.total_limit - utilized);
+const FROZEN_LABEL = 'Frozen / Under Renewal';
 const mapDrawdown = (r: Row): Drawdown => ({
   id: str(r.id),
   company_id: str(r.company_id),
@@ -1093,10 +1108,13 @@ function Dashboard({
   }, [drawdowns]);
 
   const kpis = useMemo(() => {
-    const availableCredit = facilities.reduce((sum, f) => {
-      const available = Math.max(0, f.total_limit - (utilizedByFacility.get(f.id) ?? 0));
-      return sum + toSAR(available, f.currency);
-    }, 0);
+    // Frozen facilities (contract under renewal/review) contribute zero usable liquidity.
+    const availableCredit = facilities.reduce((sum, f) => sum + toSAR(effectiveAvailable(f, utilizedByFacility.get(f.id) ?? 0), f.currency), 0);
+    const frozen = facilities.filter((f) => f.is_frozen);
+    const frozenHeadroom = frozen.reduce(
+      (sum, f) => sum + toSAR(Math.max(0, f.total_limit - (utilizedByFacility.get(f.id) ?? 0)), f.currency),
+      0,
+    );
     const horizon = addDays(todayISO(), 30);
     const due = payables.filter((p) => p.status !== 'Paid' && p.due_date <= horizon);
     const upcoming = due.reduce((sum, p) => sum + toSAR(Math.max(0, p.total_amount - p.paid_amount), p.currency), 0);
@@ -1127,6 +1145,8 @@ function Dashboard({
       individualNetProfit,
       individualActiveTranches: tranches.filter((t) => t.status === 'active').length,
       individualFinanciers: financiers.length,
+      frozenCount: frozen.length,
+      frozenHeadroom,
     };
   }, [facilities, payables, drawdowns, utilizedByFacility, financiers, tranches, indRepayments]);
 
@@ -1401,6 +1421,8 @@ function KpiBar({
   individualNetProfit,
   individualActiveTranches,
   individualFinanciers,
+  frozenCount,
+  frozenHeadroom,
 }: {
   availableCredit: number;
   upcoming: number;
@@ -1416,6 +1438,8 @@ function KpiBar({
   individualNetProfit: number;
   individualActiveTranches: number;
   individualFinanciers: number;
+  frozenCount: number;
+  frozenHeadroom: number;
 }) {
   const surplus = coverage >= 0;
   const utilColor = utilizationPct >= 90 ? 'bg-red-500' : utilizationPct >= 70 ? 'bg-amber-500' : 'bg-emerald-500';
@@ -1429,6 +1453,14 @@ function KpiBar({
         </div>
         <p className="mt-2 break-words text-xl font-bold sm:text-2xl text-slate-800">{fmtMoney(availableCredit, 'SAR')}</p>
         <p className="mt-1 text-xs text-slate-500">Across all lenders (SAR equivalent)</p>
+        {frozenCount > 0 && (
+          <p
+            className="mt-1 inline-flex items-center gap-1 text-xs font-medium text-sky-700"
+            title={`Unused limit of frozen facilities excluded from liquidity: ${fmtMoney(frozenHeadroom, 'SAR')}`}
+          >
+            <Snowflake className="h-3.5 w-3.5" /> Excludes {frozenCount} frozen facilit{frozenCount === 1 ? 'y' : 'ies'} ({fmtMoney(frozenHeadroom, 'SAR')})
+          </p>
+        )}
       </div>
 
       <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
@@ -1495,7 +1527,10 @@ function KpiBar({
           <Wallet className="h-4 w-4 text-slate-400" />
         </div>
         <p className="mt-1 text-lg font-bold text-emerald-700">{fmtMoney(availableCredit, 'SAR')}</p>
-        <p className="mt-1 text-[11px] text-slate-500">{(100 - Math.min(100, utilizationPct)).toFixed(1)}% headroom on total limits</p>
+        <p className="mt-1 text-[11px] text-slate-500">
+          {(totalLimit > 0 ? Math.min(100, (availableCredit / totalLimit) * 100) : 0).toFixed(1)}% usable headroom on total limits
+          {frozenCount > 0 ? ` · ${frozenCount} frozen excluded` : ''}
+        </p>
       </div>
       <div className="rounded-xl border border-slate-200 bg-white px-4 py-3 shadow-sm">
         <div className="flex items-center justify-between">
@@ -2228,7 +2263,7 @@ function buildInsights({
   /* 3. Facility optimisation — cheapest facility with the most headroom */
   const rated = facilities
     .map((f) => {
-      const available = Math.max(0, f.total_limit - (utilizedByFacility.get(f.id) ?? 0));
+      const available = effectiveAvailable(f, utilizedByFacility.get(f.id) ?? 0);
       const ds = drawdowns.filter((d) => d.facility_id === f.id);
       let weight = 0;
       let weighted = 0;
@@ -2869,7 +2904,7 @@ function LenderBars({ facilities, utilizedByFacility }: { facilities: Facility[]
     .map((f) => {
       const limit = toSAR(f.total_limit, f.currency);
       const used = Math.min(limit, toSAR(utilizedByFacility.get(f.id) ?? 0, f.currency));
-      return { f, limit, used, avail: Math.max(0, limit - used), pct: limit > 0 ? (used / limit) * 100 : 0 };
+      return { f, limit, used, avail: f.is_frozen ? 0 : Math.max(0, limit - used), pct: limit > 0 ? (used / limit) * 100 : 0 };
     })
     .sort((a, b) => b.limit - a.limit);
   const max = Math.max(1, ...rows.map((r) => r.limit));
@@ -2880,13 +2915,18 @@ function LenderBars({ facilities, utilizedByFacility }: { facilities: Facility[]
         const lines = [
           `Limit: ${fmtMoney(r.f.total_limit, r.f.currency)}`,
           `Utilized: ${fmtMoney(utilizedByFacility.get(r.f.id) ?? 0, r.f.currency)} (${r.pct.toFixed(1)}%)`,
-          `Available: ${fmtMoney(r.f.total_limit - (utilizedByFacility.get(r.f.id) ?? 0), r.f.currency)}`,
+          r.f.is_frozen
+            ? `Available: ${fmtMoney(0, r.f.currency)} (${FROZEN_LABEL}${r.f.freeze_reason ? ` — ${r.f.freeze_reason}` : ''})`
+            : `Available: ${fmtMoney(r.f.total_limit - (utilizedByFacility.get(r.f.id) ?? 0), r.f.currency)}`,
           `Admin fee: ${r.f.admin_fee_rate.toFixed(2)}%`,
         ];
         return (
           <div key={r.f.id}>
             <div className="mb-1 flex flex-wrap items-baseline justify-between gap-x-2 text-xs">
-              <span className="font-semibold text-slate-800">{r.f.lender_name}</span>
+              <span className="inline-flex items-center gap-1 font-semibold text-slate-800">
+                {r.f.lender_name}
+                {r.f.is_frozen && <Snowflake className="h-3.5 w-3.5 text-sky-600" aria-label={FROZEN_LABEL} />}
+              </span>
               <span className="text-slate-500">
                 {r.pct.toFixed(1)}% used · fee {r.f.admin_fee_rate.toFixed(2)}% · <span className="font-semibold text-slate-700">{fmtMoney(r.avail, 'SAR')} free</span>
               </span>
@@ -3071,12 +3111,12 @@ function VisualAnalyticsModal({
   onClose: () => void;
 }) {
   const utilized = facilities.reduce((s, f) => s + toSAR(Math.min(f.total_limit, utilizedByFacility.get(f.id) ?? 0), f.currency), 0);
-  const limits = facilities.reduce((s, f) => s + toSAR(f.total_limit, f.currency), 0);
+  const usable = facilities.reduce((s, f) => s + toSAR(effectiveAvailable(f, utilizedByFacility.get(f.id) ?? 0), f.currency), 0);
   return (
     <Modal title={`Visual Analytics — ${companyName}`} icon={<BarChart3 className="h-5 w-5 text-indigo-600" />} onClose={onClose} wide>
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
         <ChartCard title="Overall Credit Facility Utilization" subtitle="Utilized vs available across all lenders" icon={<PieChart className="h-4 w-4 text-indigo-600" />}>
-          <UtilizationDonut utilized={utilized} available={Math.max(0, limits - utilized)} />
+          <UtilizationDonut utilized={utilized} available={usable} />
         </ChartCard>
         <ChartCard title="Facilities Breakdown by Lender" subtitle="Bar length = total limit; hover for exact figures" icon={<Landmark className="h-4 w-4 text-indigo-600" />}>
           <LenderBars facilities={facilities} utilizedByFacility={utilizedByFacility} />
@@ -4495,7 +4535,7 @@ function CostAdvisor({
 
   const result = useMemo(() => {
     const rows = facilities.map((f) => {
-      const availableSAR = toSAR(Math.max(0, f.total_limit - (utilizedByFacility.get(f.id) ?? 0)), f.currency);
+      const availableSAR = toSAR(effectiveAvailable(f, utilizedByFacility.get(f.id) ?? 0), f.currency);
       const hist = facilityAvgRate(f.id, drawdowns);
       const rate = hist ?? (fallbackRate.trim() !== '' ? num(fallbackRate) : null);
       const profit = rate === null ? null : amt * (rate / 100) * (d / 360);
@@ -4508,7 +4548,7 @@ function CostAdvisor({
         profit,
         fee,
         cost: profit === null ? null : profit + fee,
-        eligible: availableSAR + 0.005 >= amt,
+        eligible: !f.is_frozen && availableSAR + 0.005 >= amt,
       };
     });
     const ranked = rows.filter((r) => r.eligible && r.cost !== null).sort((a, b) => (a.cost as number) - (b.cost as number));
@@ -4602,7 +4642,9 @@ function CostAdvisor({
           {result.ineligible.length > 0 && (
             <p className="pt-1 text-xs text-slate-400">
               Insufficient balance:{' '}
-              {result.ineligible.map((r) => `${r.f.lender_name} (${fmtMoney(r.availableSAR, 'SAR')} available)`).join(' · ')}
+              {result.ineligible
+                .map((r) => (r.f.is_frozen ? `${r.f.lender_name} (Frozen)` : `${r.f.lender_name} (${fmtMoney(r.availableSAR, 'SAR')} available)`))
+                .join(' · ')}
             </p>
           )}
           <p className="pt-1 text-[11px] text-slate-400">Amounts in SAR equivalent. Estimates only; confirm pricing with each bank.</p>
@@ -4656,6 +4698,8 @@ function FacilitiesTab({
   const [deductionTarget, setDeductionTarget] = useState<Drawdown | null>(null);
   const [editFacility, setEditFacility] = useState<Facility | null>(null);
   const [editDrawdown, setEditDrawdown] = useState<Drawdown | null>(null);
+  const [freezeTarget, setFreezeTarget] = useState<Facility | null>(null);
+  const [freezeBusyId, setFreezeBusyId] = useState<string | null>(null);
 
   // Drawdown form
   const [facilityId, setFacilityId] = useState('');
@@ -4682,6 +4726,11 @@ function FacilitiesTab({
   }, [companyId]);
 
   const facilityById = useMemo(() => new Map(facilities.map((f) => [f.id, f])), [facilities]);
+
+  // Drop a selected lender from the drawdown form once it becomes frozen.
+  useEffect(() => {
+    if (facilityId && facilityById.get(facilityId)?.is_frozen) setFacilityId('');
+  }, [facilityId, facilityById]);
 
   const marginByFacility = useMemo(() => {
     const map = new Map<string, number>();
@@ -4735,7 +4784,8 @@ function FacilitiesTab({
       { key: 'lender', label: 'Lender', kind: 'set', get: (f) => f.lender_name },
       { key: 'currency', label: 'Currency', kind: 'set', get: (f) => f.currency },
       { key: 'limit', label: 'General Limit', kind: 'range', get: (f) => f.total_limit },
-      { key: 'available', label: 'Available Balance', kind: 'range', get: (f) => f.total_limit - (utilizedByFacility.get(f.id) ?? 0) },
+      { key: 'available', label: 'Available Balance', kind: 'range', get: (f) => displayAvailable(f, utilizedByFacility.get(f.id) ?? 0) },
+      { key: 'status', label: 'Status', kind: 'set', get: (f) => (f.is_frozen ? FROZEN_LABEL : 'Active') },
     ],
     [utilizedByFacility],
   );
@@ -4743,20 +4793,36 @@ function FacilitiesTab({
   const visibleFacilities = useMemo(() => applyColumnFilters(facilities, facCols, facFilters.state), [facilities, facCols, facFilters.state]);
 
   /* ---- Facility summary export ---- */
-  const facHeaders = ['Lender', 'Currency', 'General Limit', 'Active Utilized', 'Available Balance', 'Utilization %', 'Outstanding Repayments', 'Admin Fee %', 'Total Profit Margin'];
+  const facHeaders = [
+    'Lender',
+    'Status',
+    'Currency',
+    'General Limit',
+    'Active Utilized',
+    'Available Balance',
+    'Utilization %',
+    'Outstanding Repayments',
+    'Admin Fee %',
+    'Total Profit Margin',
+    'Freeze Reason',
+    'Frozen At',
+  ];
   const facRows = (): Cell[][] =>
     visibleFacilities.map((f) => {
       const u = utilizedByFacility.get(f.id) ?? 0;
       return [
         f.lender_name,
+        f.is_frozen ? FROZEN_LABEL : 'Active',
         f.currency,
         round2(f.total_limit),
         round2(u),
-        round2(f.total_limit - u),
+        round2(displayAvailable(f, u)),
         f.total_limit > 0 ? `${((u / f.total_limit) * 100).toFixed(1)}%` : '0%',
         round2(outstandingByFacility.get(f.id) ?? 0),
         `${f.admin_fee_rate.toFixed(2)}%`,
         round2(marginByFacility.get(f.id) ?? 0),
+        f.is_frozen ? f.freeze_reason ?? '' : '',
+        f.is_frozen && f.frozen_at ? f.frozen_at.slice(0, 10) : '',
       ];
     });
   const facExcel = () => exportCSV(`Salaba_${fileSlug(companyName)}_Credit_Facilities_${todayISO()}.csv`, facHeaders, facRows());
@@ -4768,12 +4834,13 @@ function FacilitiesTab({
       filters: filterSummary(facCols, facFilters.state),
       headers: facHeaders,
       rows: facRows(),
-      numericCols: [2, 3, 4, 6, 8],
+      numericCols: [3, 4, 5, 7, 9],
       totals: [
         ['Facilities', String(visibleFacilities.length)],
+        ['Frozen', String(visibleFacilities.filter((f) => f.is_frozen).length)],
         ['Total Limit', by((f) => f.total_limit)],
         ['Utilized', by((f) => utilizedByFacility.get(f.id) ?? 0)],
-        ['Available', by((f) => f.total_limit - (utilizedByFacility.get(f.id) ?? 0))],
+        ['Available (excl. frozen)', by((f) => displayAvailable(f, utilizedByFacility.get(f.id) ?? 0))],
         ['Profit Margin', by((f) => marginByFacility.get(f.id) ?? 0)],
       ],
     });
@@ -4845,7 +4912,7 @@ function FacilitiesTab({
   };
 
   const formFacility = facilityById.get(facilityId) ?? null;
-  const formAvailable = formFacility ? formFacility.total_limit - (utilizedByFacility.get(formFacility.id) ?? 0) : 0;
+  const formAvailable = formFacility ? displayAvailable(formFacility, utilizedByFacility.get(formFacility.id) ?? 0) : 0;
 
   /* Calculator */
   const calc = useMemo(() => {
@@ -4879,6 +4946,10 @@ function FacilitiesTab({
     e.preventDefault();
     if (!formFacility) {
       notify('Please select a lender.', 'error');
+      return;
+    }
+    if (formFacility.is_frozen) {
+      notify(`${formFacility.lender_name} is frozen (${formFacility.freeze_reason || 'under renewal'}). Unfreeze it before recording new drawdowns.`, 'error');
       return;
     }
     if (calc.principal <= 0) {
@@ -4951,6 +5022,11 @@ function FacilitiesTab({
   };
 
   const reopenDrawdown = async (d: Drawdown) => {
+    const fac = facilityById.get(d.facility_id);
+    if (fac?.is_frozen) {
+      notify(`${fac.lender_name} is frozen — reopening would re-utilize its limit. Unfreeze the facility first.`, 'error');
+      return;
+    }
     if (!window.confirm('Reopen this drawdown? Paid-so-far will be reset to zero and the full principal re-utilized.')) return;
     setBusyId(d.id);
     const { error } = await supabase.from('facility_drawdowns').update({ is_repaid: false, repaid_amount: 0 }).eq('id', d.id);
@@ -5036,6 +5112,19 @@ function FacilitiesTab({
     notify('Facility deleted.');
   };
 
+  /** Unfreeze immediately restores the facility's unused limit to liquidity. */
+  const unfreezeFacility = async (f: Facility) => {
+    setFreezeBusyId(f.id);
+    const { error } = await supabase.from('credit_facilities').update({ is_frozen: false, freeze_reason: null, frozen_at: null }).eq('id', f.id);
+    setFreezeBusyId(null);
+    if (error) {
+      notify(`Could not unfreeze facility: ${error.message}`, 'error');
+      return;
+    }
+    await reload();
+    notify(`${f.lender_name} unfrozen — its unused limit is available again.`);
+  };
+
   const cur = formFacility?.currency;
 
   /** Weighted average financing rate across active drawdowns (weight = outstanding principal, SAR equiv.). */
@@ -5093,7 +5182,8 @@ function FacilitiesTab({
               ) : (
                 visibleFacilities.map((f) => {
                   const utilized = utilizedByFacility.get(f.id) ?? 0;
-                  const available = f.total_limit - utilized;
+                  const available = displayAvailable(f, utilized);
+                  const theoretical = f.total_limit - utilized;
                   const pct = f.total_limit > 0 ? Math.min(100, (utilized / f.total_limit) * 100) : 0;
                   const barColor = pct >= 90 ? 'bg-red-500' : pct >= 70 ? 'bg-amber-500' : 'bg-emerald-500';
                   const active = selectedFacility === f.id;
@@ -5101,13 +5191,14 @@ function FacilitiesTab({
                     <tr
                       key={f.id}
                       onClick={() => setSelectedFacility(active ? null : f.id)}
-                      className={`cursor-pointer transition ${active ? 'bg-emerald-50' : 'hover:bg-slate-50'}`}
+                      className={`cursor-pointer transition ${active ? 'bg-emerald-50' : f.is_frozen ? 'bg-sky-50/50 hover:bg-sky-50' : 'hover:bg-slate-50'}`}
                     >
                       <td className="min-w-[220px] px-4 py-3">
                         <div className="flex items-center justify-between gap-2">
                           <span className="font-semibold text-slate-800">{f.lender_name}</span>
                           <span className="text-xs text-slate-500">{pct.toFixed(1)}%</span>
                         </div>
+                        {f.is_frozen && <FrozenBadge facility={f} />}
                         <div className="mt-1.5 h-2 w-full overflow-hidden rounded-full bg-slate-200">
                           <div className={`h-full rounded-full ${barColor}`} style={{ width: `${pct}%` }} />
                         </div>
@@ -5117,14 +5208,29 @@ function FacilitiesTab({
                       </td>
                       <td className="whitespace-nowrap px-4 py-3 text-right">{fmtMoney(f.total_limit, f.currency)}</td>
                       <td className="whitespace-nowrap px-4 py-3 text-right text-amber-700">{fmtMoney(utilized, f.currency)}</td>
-                      <td className={`whitespace-nowrap px-4 py-3 text-right font-semibold ${available < 0 ? 'text-red-600' : 'text-emerald-700'}`}>
-                        {fmtMoney(available, f.currency)}
+                      <td className={`whitespace-nowrap px-4 py-3 text-right font-semibold ${f.is_frozen ? 'text-sky-700' : available < 0 ? 'text-red-600' : 'text-emerald-700'}`}>
+                        {f.is_frozen ? (
+                          <div title={`Unused limit not usable while frozen: ${fmtMoney(theoretical, f.currency)}`}>
+                            {theoretical > 0 && <div className="text-xs font-normal text-slate-400 line-through">{fmtMoney(theoretical, f.currency)}</div>}
+                            <div>{fmtMoney(0, f.currency)}</div>
+                            <div className="text-[11px] font-medium text-sky-600">Available (Frozen)</div>
+                          </div>
+                        ) : (
+                          fmtMoney(available, f.currency)
+                        )}
                       </td>
                       <td className="whitespace-nowrap px-4 py-3 text-right">{fmtMoney(outstandingByFacility.get(f.id) ?? 0, f.currency)}</td>
                       <td className="whitespace-nowrap px-4 py-3 text-right">{f.admin_fee_rate.toFixed(2)}%</td>
                       <td className="whitespace-nowrap px-4 py-3 text-right font-medium">{fmtMoney(marginByFacility.get(f.id) ?? 0, f.currency)}</td>
                       {canWrite && (
                         <td className="whitespace-nowrap px-4 py-3 text-right">
+                          <FreezeToggleButton
+                            facility={f}
+                            busy={freezeBusyId === f.id}
+                            compact
+                            onFreeze={() => setFreezeTarget(f)}
+                            onUnfreeze={() => void unfreezeFacility(f)}
+                          />
                           <button
                             type="button"
                             className="inline-flex items-center justify-center rounded-md p-2 text-slate-400 transition hover:bg-sky-50 hover:text-sky-600 sm:p-1.5"
@@ -5167,7 +5273,7 @@ function FacilitiesTab({
           ) : (
             visibleFacilities.map((f) => {
               const utilized = utilizedByFacility.get(f.id) ?? 0;
-              const available = f.total_limit - utilized;
+              const available = displayAvailable(f, utilized);
               const pct = f.total_limit > 0 ? Math.min(100, (utilized / f.total_limit) * 100) : 0;
               const barColor = pct >= 90 ? 'bg-red-500' : pct >= 70 ? 'bg-amber-500' : 'bg-emerald-500';
               const active = selectedFacility === f.id;
@@ -5183,29 +5289,42 @@ function FacilitiesTab({
                     <p className="min-w-0 break-words text-base font-semibold text-slate-800">{f.lender_name}</p>
                     <span className="shrink-0 text-xs font-semibold text-slate-500">{pct.toFixed(1)}% used</span>
                   </div>
+                  {f.is_frozen && <FrozenBadge facility={f} />}
                   <div className="h-2.5 w-full overflow-hidden rounded-full bg-slate-200">
                     <div className={`h-full rounded-full ${barColor}`} style={{ width: `${pct}%` }} />
                   </div>
                   <div className="grid grid-cols-2 gap-3 text-sm">
                     <MiniStat label="General Limit" value={fmtMoney(f.total_limit, f.currency)} />
                     <MiniStat label="Active Utilized" value={fmtMoney(utilized, f.currency)} tone="amber" />
-                    <MiniStat label="Available Balance" value={fmtMoney(available, f.currency)} tone={available < 0 ? 'red' : 'green'} />
+                    <MiniStat
+                      label={f.is_frozen ? 'Available (Frozen)' : 'Available Balance'}
+                      value={fmtMoney(available, f.currency)}
+                      tone={f.is_frozen ? undefined : available < 0 ? 'red' : 'green'}
+                    />
                     <MiniStat label="Profit Margin" value={fmtMoney(marginByFacility.get(f.id) ?? 0, f.currency)} />
                     <MiniStat label="Outstanding" value={fmtMoney(outstandingByFacility.get(f.id) ?? 0, f.currency)} />
                     <MiniStat label="Admin Fee" value={`${f.admin_fee_rate.toFixed(2)}%`} />
                   </div>
                   <p className="text-xs text-emerald-700">{active ? 'Showing this lender\'s drawdowns below · tap to clear' : 'Tap to filter drawdowns'}</p>
                   {canWrite && (
-                    <button
-                      type="button"
-                      className={`${btnSecondary} min-h-[44px] w-full`}
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        setEditFacility(f);
-                      }}
-                    >
-                      <Pencil className="h-4 w-4" /> Edit Facility
-                    </button>
+                    <div className="grid grid-cols-2 gap-2">
+                      <FreezeToggleButton
+                        facility={f}
+                        busy={freezeBusyId === f.id}
+                        onFreeze={() => setFreezeTarget(f)}
+                        onUnfreeze={() => void unfreezeFacility(f)}
+                      />
+                      <button
+                        type="button"
+                        className={`${btnSecondary} min-h-[44px] w-full`}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setEditFacility(f);
+                        }}
+                      >
+                        <Pencil className="h-4 w-4" /> Edit Facility
+                      </button>
+                    </div>
                   )}
                 </div>
               );
@@ -5249,13 +5368,18 @@ function FacilitiesTab({
               <select className={inputCls} value={facilityId} onChange={(e) => setFacilityId(e.target.value)} required>
                 <option value="">— Select lender —</option>
                 {facilities.map((f) => (
-                  <option key={f.id} value={f.id}>
-                    {f.lender_name} ({f.currency})
+                  <option key={f.id} value={f.id} disabled={f.is_frozen}>
+                    {f.lender_name} ({f.currency}){f.is_frozen ? ' (Frozen - Unavailable)' : ''}
                   </option>
                 ))}
               </select>
-              {formFacility && (
+              {formFacility && !formFacility.is_frozen && (
                 <p className="mt-1 text-xs text-slate-500">Available: {fmtMoney(formAvailable, formFacility.currency)}</p>
+              )}
+              {facilities.some((f) => f.is_frozen) && (
+                <p className="mt-1 flex items-center gap-1 text-xs text-sky-700">
+                  <Snowflake className="h-3.5 w-3.5" /> Frozen facilities can&apos;t take new drawdowns until unfrozen.
+                </p>
               )}
             </div>
             <div>
@@ -5623,6 +5747,16 @@ function FacilitiesTab({
           facility={editFacility}
           utilized={utilizedByFacility.get(editFacility.id) ?? 0}
           onClose={() => setEditFacility(null)}
+          reload={reload}
+          notify={notify}
+        />
+      )}
+
+      {freezeTarget && (
+        <FreezeFacilityModal
+          facility={freezeTarget}
+          utilized={utilizedByFacility.get(freezeTarget.id) ?? 0}
+          onClose={() => setFreezeTarget(null)}
           reload={reload}
           notify={notify}
         />
@@ -6929,6 +7063,145 @@ function DeductionModal({
   );
 }
 
+/* ------------------------------------------------------------------ */
+/* Facility freeze (contract under renewal / review)                   */
+/* ------------------------------------------------------------------ */
+
+function FrozenBadge({ facility }: { facility: Facility }) {
+  const since = facility.frozen_at ? fmtDate(facility.frozen_at.slice(0, 10)) : null;
+  const tip = [FROZEN_LABEL, facility.freeze_reason, since ? `Since ${since}` : null].filter(Boolean).join(' — ');
+  return (
+    <div className="mt-1.5 space-y-0.5" title={tip}>
+      <span className="inline-flex items-center gap-1 rounded-full border border-sky-300 bg-sky-100 px-2 py-0.5 text-[11px] font-bold uppercase tracking-wide text-sky-800">
+        <Lock className="h-3 w-3" /> {FROZEN_LABEL}
+      </span>
+      {(facility.freeze_reason || since) && (
+        <p className="break-words text-[11px] text-sky-700">
+          {facility.freeze_reason}
+          {facility.freeze_reason && since ? ' · ' : ''}
+          {since ? `since ${since}` : ''}
+        </p>
+      )}
+    </div>
+  );
+}
+
+function FreezeToggleButton({
+  facility,
+  busy,
+  compact = false,
+  onFreeze,
+  onUnfreeze,
+}: {
+  facility: Facility;
+  busy: boolean;
+  compact?: boolean;
+  onFreeze: () => void;
+  onUnfreeze: () => void;
+}) {
+  const frozen = facility.is_frozen;
+  const icon = busy ? <Loader2 className="h-4 w-4 animate-spin" /> : frozen ? <LockOpen className="h-4 w-4" /> : <Snowflake className="h-4 w-4" />;
+  const label = frozen ? 'Unfreeze' : 'Freeze';
+  const handle = (e: ReactMouseEvent) => {
+    e.stopPropagation();
+    if (frozen) onUnfreeze();
+    else onFreeze();
+  };
+  if (compact) {
+    return (
+      <button
+        type="button"
+        disabled={busy}
+        className={`mr-1 inline-flex items-center gap-1 rounded-md border px-2 py-1 text-xs font-semibold transition disabled:opacity-50 ${
+          frozen ? 'border-emerald-200 bg-emerald-50 text-emerald-700 hover:bg-emerald-100' : 'border-sky-200 bg-sky-50 text-sky-700 hover:bg-sky-100'
+        }`}
+        title={frozen ? 'Unfreeze facility — restore its unused limit to liquidity' : 'Freeze facility — exclude its unused limit and block new drawdowns'}
+        onClick={handle}
+      >
+        {icon} {label}
+      </button>
+    );
+  }
+  return (
+    <button type="button" disabled={busy} className={`${btnSecondary} min-h-[44px] w-full`} onClick={handle}>
+      {icon} {label}
+    </button>
+  );
+}
+
+function FreezeFacilityModal({
+  facility,
+  utilized,
+  onClose,
+  reload,
+  notify,
+}: {
+  facility: Facility;
+  utilized: number;
+  onClose: () => void;
+  reload: () => Promise<void>;
+  notify: Notify;
+}) {
+  const [reason, setReason] = useState('Facility contract renewal in progress');
+  const [busy, setBusy] = useState(false);
+  const unused = Math.max(0, facility.total_limit - utilized);
+
+  const save = async (e: FormEvent) => {
+    e.preventDefault();
+    const r = reason.trim();
+    if (!r) {
+      notify('Please enter a freeze reason.', 'error');
+      return;
+    }
+    setBusy(true);
+    const { error } = await supabase
+      .from('credit_facilities')
+      .update({ is_frozen: true, freeze_reason: r, frozen_at: new Date().toISOString() })
+      .eq('id', facility.id);
+    setBusy(false);
+    if (error) {
+      notify(`Could not freeze facility: ${error.message}`, 'error');
+      return;
+    }
+    await reload();
+    notify(`${facility.lender_name} frozen — ${fmtMoney(unused, facility.currency)} excluded from available liquidity.`);
+    onClose();
+  };
+
+  return (
+    <Modal title={`Freeze Facility — ${facility.lender_name}`} icon={<Snowflake className="h-5 w-5 text-sky-600" />} onClose={onClose}>
+      <form onSubmit={save} className="space-y-4">
+        <div className="rounded-lg border border-sky-200 bg-sky-50 p-3 text-xs text-sky-800">
+          While frozen, the unused limit ({fmtMoney(unused, facility.currency)}) is excluded from Available Credit and the liquidity
+          surplus/shortfall, and no new drawdowns can be recorded. Existing active drawdowns ({fmtMoney(utilized, facility.currency)}) keep
+          being tracked normally.
+        </div>
+        <div>
+          <label className={labelCls}>Freeze Reason</label>
+          <input
+            className={inputCls}
+            value={reason}
+            onChange={(e) => setReason(e.target.value)}
+            placeholder="e.g. Facility contract renewal in progress"
+            maxLength={300}
+            autoFocus
+            required
+          />
+        </div>
+        <div className="flex flex-col-reverse gap-2 sm:flex-row sm:justify-end [&>button]:w-full sm:[&>button]:w-auto">
+          <button type="button" className={btnSecondary} onClick={onClose}>
+            Cancel
+          </button>
+          <button type="submit" className={btnPrimary} disabled={busy}>
+            {busy ? <Loader2 className="h-4 w-4 animate-spin" /> : <Lock className="h-4 w-4" />}
+            Freeze Facility
+          </button>
+        </div>
+      </form>
+    </Modal>
+  );
+}
+
 function EditFacilityModal({
   facility,
   utilized,
@@ -7119,6 +7392,15 @@ function EditDrawdownModal({
     const newRepaid = isRepaid ? r : round2(drawdown.repaid_amount);
     const after: Drawdown = { ...drawdown, facility_id: facility.id, principal_amount: p, repayment_amount: r, repaid_amount: newRepaid, is_repaid: isRepaid };
     const ownBefore = drawdown.facility_id === facility.id ? drawdownUtilized(drawdown) : 0;
+    if (facility.is_frozen && drawdownUtilized(after) > ownBefore + 0.005) {
+      notify(
+        drawdown.facility_id === facility.id
+          ? `${facility.lender_name} is frozen — the utilized amount of this drawdown can't be increased until it is unfrozen.`
+          : `${facility.lender_name} is frozen — drawdowns can't be moved onto it until it is unfrozen.`,
+        'error',
+      );
+      return;
+    }
     const available = facility.total_limit - (utilizedByFacility.get(facility.id) ?? 0) + ownBefore;
     if (drawdownUtilized(after) > available + 0.005) {
       notify(`Principal exceeds the available balance of ${facility.lender_name} (${fmtMoney(available, facility.currency)}).`, 'error');
@@ -7186,8 +7468,8 @@ function EditDrawdownModal({
             <label className={labelCls}>Lender</label>
             <select className={inputCls} value={facilityId} onChange={(e) => setFacilityId(e.target.value)} required>
               {facilities.map((f) => (
-                <option key={f.id} value={f.id}>
-                  {f.lender_name} ({f.currency})
+                <option key={f.id} value={f.id} disabled={f.is_frozen && f.id !== drawdown.facility_id}>
+                  {f.lender_name} ({f.currency}){f.is_frozen ? ' (Frozen)' : ''}
                 </option>
               ))}
             </select>
