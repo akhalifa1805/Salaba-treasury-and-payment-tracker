@@ -130,6 +130,8 @@ interface Facility {
   id: string;
   company_id: string;
   lender_name: string;
+  /** Optional public URL of the bank's logo (http/https or data:image). */
+  logo_url: string | null;
   total_limit: number;
   admin_fee_rate: number;
   currency: Currency;
@@ -272,6 +274,7 @@ const mapFacility = (r: Row): Facility => ({
   id: str(r.id),
   company_id: str(r.company_id),
   lender_name: str(r.lender_name),
+  logo_url: safeLogoUrl(strOrNull(r.logo_url)),
   total_limit: num(r.total_limit),
   admin_fee_rate: num(r.admin_fee_rate),
   currency: asCurrency(r.currency),
@@ -1556,6 +1559,136 @@ function KpiBar({
 }
 
 /* ------------------------------------------------------------------ */
+/* Bank logos & monograms                                              */
+/* ------------------------------------------------------------------ */
+
+/** Accepts only http(s) URLs or inline data:image URIs; anything else is treated as "no logo". */
+function safeLogoUrl(u: string | null | undefined): string | null {
+  const t = (u ?? '').trim();
+  if (!t) return null;
+  return /^https?:\/\/\S+$/i.test(t) || /^data:image\/[a-z0-9.+-]+[;,]/i.test(t) ? t : null;
+}
+
+const MONOGRAM_SKIP = new Set(['al', 'el', 'the', 'bank', 'of', 'and', '&', 'co', 'company', 'ltd', 'plc', 'bsc', 'sa', 'ag', 'banque', 'بنك', 'مصرف']);
+
+/** 1–2 letter monogram: initials of the first two meaningful words ("Saudi National Bank" → SN, "SNB" → SN, "Al Rajhi Bank" → RJ). */
+function bankMonogram(name: string): string {
+  const words = name
+    .trim()
+    .split(/[\s\-_.,/()]+/)
+    .filter(Boolean);
+  const meaningful = words.filter((w) => !MONOGRAM_SKIP.has(w.toLowerCase()));
+  const pool = meaningful.length ? meaningful : words;
+  if (pool.length === 0) return '?';
+  if (pool.length >= 2) return (Array.from(pool[0])[0] + Array.from(pool[1])[0]).toUpperCase();
+  const chars = Array.from(pool[0]);
+  if (chars.length === 1) return chars[0].toUpperCase();
+  // Single word: first letter + next consonant (Latin), else the second character.
+  const next = chars.slice(1).find((c) => /[bcdfghjklmnpqrstvwxyz]/i.test(c)) ?? chars[1];
+  return (chars[0] + next).toUpperCase();
+}
+
+/** Deterministic, print-safe monogram colours (bg / text), picked by a hash of the bank name. */
+const MONOGRAM_COLORS: [string, string][] = [
+  ['#d1fae5', '#047857'],
+  ['#e0f2fe', '#0369a1'],
+  ['#ede9fe', '#6d28d9'],
+  ['#fef3c7', '#b45309'],
+  ['#ffe4e6', '#be123c'],
+  ['#ccfbf1', '#0f766e'],
+  ['#e0e7ff', '#4338ca'],
+  ['#fae8ff', '#a21caf'],
+];
+function monogramColor(name: string): [string, string] {
+  let h = 0;
+  for (const ch of name.trim().toLowerCase()) h = (h * 31 + (ch.codePointAt(0) ?? 0)) >>> 0;
+  return MONOGRAM_COLORS[h % MONOGRAM_COLORS.length];
+}
+
+/**
+ * Bank identity chip used everywhere a lender is shown: logo thumbnail (if the URL loads)
+ * or a coloured circular monogram, followed by the bold bank name.
+ */
+function BankBadge({
+  name,
+  logoUrl,
+  size = 'sm',
+  showName = true,
+  className = '',
+  nameClassName = 'font-semibold text-slate-800',
+}: {
+  name: string;
+  logoUrl?: string | null;
+  size?: 'sm' | 'md' | 'lg';
+  showName?: boolean;
+  className?: string;
+  nameClassName?: string;
+}) {
+  const url = safeLogoUrl(logoUrl);
+  // Remember which URL failed, so editing the URL automatically retries without an effect.
+  const [failedUrl, setFailedUrl] = useState<string | null>(null);
+  const showLogo = url !== null && failedUrl !== url;
+  const box = size === 'lg' ? 'h-10 w-10 text-sm' : size === 'md' ? 'h-7 w-7 text-[11px]' : 'h-6 w-6 text-[10px]';
+  const display = name.trim() || '—';
+  const [bg, fg] = monogramColor(display);
+  return (
+    <span className={`inline-flex min-w-0 items-center gap-2 ${className}`}>
+      {showLogo ? (
+        <img
+          src={url}
+          alt={`${display} logo`}
+          className={`${box} shrink-0 rounded-md border border-slate-200 bg-white object-contain p-0.5`}
+          loading="lazy"
+          referrerPolicy="no-referrer"
+          onError={() => setFailedUrl(url)}
+        />
+      ) : (
+        <span
+          aria-hidden={showName}
+          title={showName ? undefined : display}
+          className={`${box} inline-flex shrink-0 select-none items-center justify-center rounded-full font-bold leading-none ring-1 ring-black/5`}
+          style={{ backgroundColor: bg, color: fg }}
+        >
+          {bankMonogram(display)}
+        </span>
+      )}
+      {showName && <span className={`min-w-0 break-words ${nameClassName}`}>{display}</span>}
+    </span>
+  );
+}
+
+/** Optional "Bank Logo URL" input with a live preview (falls back to the monogram on broken links). */
+function LogoUrlField({ value, onChange, bankName }: { value: string; onChange: (v: string) => void; bankName: string }) {
+  const trimmed = value.trim();
+  const invalid = trimmed !== '' && safeLogoUrl(trimmed) === null;
+  return (
+    <div>
+      <label className={labelCls}>
+        Bank Logo URL <span className="font-normal normal-case text-slate-400">(optional)</span>
+      </label>
+      <div className="flex items-center gap-3">
+        <input
+          type="url"
+          inputMode="url"
+          className={`${inputCls} ${invalid ? 'border-red-400 focus:border-red-500 focus:ring-red-200' : ''}`}
+          value={value}
+          onChange={(e) => onChange(e.target.value)}
+          placeholder="https://.../bank-logo.png"
+        />
+        <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-lg border border-slate-200 bg-slate-50" title="Logo preview">
+          <BankBadge name={bankName || 'Bank'} logoUrl={trimmed} size="lg" showName={false} />
+        </div>
+      </div>
+      <p className={`mt-1 text-xs ${invalid ? 'text-red-600' : 'text-slate-400'}`}>
+        {invalid
+          ? 'Use a full http(s):// image link.'
+          : 'Public PNG/SVG/JPG link. If it fails to load, a monogram of the bank name is shown instead.'}
+      </p>
+    </div>
+  );
+}
+
+/* ------------------------------------------------------------------ */
 /* Export (CSV / PDF) & column-filter helpers — pure browser APIs      */
 /* ------------------------------------------------------------------ */
 
@@ -1598,6 +1731,8 @@ function exportPDF(opts: {
   rows: Cell[][];
   numericCols: number[];
   totals: [string, string][];
+  /** Optional bank column: renders a logo (or monogram fallback) before the name in column `col`; `logos[i]` belongs to `rows[i]`. */
+  bank?: { col: number; logos: (string | null)[] };
   /** Optional executive summary sections printed above the table. */
   summary?: { title: string; cards: { label: string; value: string; sub?: string; tone?: 'good' | 'bad' | 'neutral' }[] }[];
 }): boolean {
@@ -1605,12 +1740,26 @@ function exportPDF(opts: {
   if (!w) return false;
   const num = new Set(opts.numericCols);
   const fmtCell = (v: Cell) => (typeof v === 'number' ? moneyFmt.format(v) : v);
+  // Bank cell: <img> needs no CORS to display; if it fails, onerror hides it and reveals the monogram.
+  const bankCell = (name: string, logo: string | null): string => {
+    const display = name.trim() || '—';
+    const [bg, fg] = monogramColor(display);
+    const mono = `<span class="mono" style="background:${bg};color:${fg};${logo ? 'display:none' : ''}">${htmlEscape(bankMonogram(display))}</span>`;
+    const img = logo
+      ? `<img class="logo" src="${htmlEscape(logo)}" alt="" referrerpolicy="no-referrer" onerror="this.style.display='none';this.nextElementSibling.style.display='inline-flex';" />`
+      : '';
+    return `<span class="bank">${img}${mono}<b>${htmlEscape(name)}</b></span>`;
+  };
+  const renderCell = (c: Cell, i: number, ri: number): string =>
+    opts.bank && i === opts.bank.col && typeof c === 'string' && c !== ''
+      ? bankCell(c, safeLogoUrl(opts.bank.logos[ri]))
+      : htmlEscape(fmtCell(c));
   const thead = opts.headers.map((h, i) => `<th class="${num.has(i) ? 'n' : ''}">${htmlEscape(h)}</th>`).join('');
   const tbody =
     opts.rows.length === 0
       ? `<tr><td colspan="${opts.headers.length}" class="empty">No rows match the current filters.</td></tr>`
       : opts.rows
-          .map((r) => `<tr>${r.map((c, i) => `<td class="${num.has(i) ? 'n' : ''}">${htmlEscape(fmtCell(c))}</td>`).join('')}</tr>`)
+          .map((r, ri) => `<tr>${r.map((c, i) => `<td class="${num.has(i) ? 'n' : ''}">${renderCell(c, i, ri)}</td>`).join('')}</tr>`)
           .join('');
   const totals = opts.totals.map(([k, v]) => `<div class="tot"><span>${htmlEscape(k)}</span><strong>${htmlEscape(v)}</strong></div>`).join('');
   const exported = new Date().toLocaleString('en-GB', { dateStyle: 'medium', timeStyle: 'short' });
@@ -1632,6 +1781,10 @@ function exportPDF(opts: {
   tr:nth-child(even) td { background: #f8fafc; }
   .n { text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; }
   .empty { text-align: center; color: #94a3b8; padding: 20px; }
+  .bank { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
+  .bank b { font-weight: 700; white-space: normal; }
+  .bank .logo { width: 22px; height: 22px; object-fit: contain; border: 1px solid #e2e8f0; border-radius: 4px; background: #fff; padding: 1px; flex-shrink: 0; }
+  .bank .mono { width: 22px; height: 22px; border-radius: 9999px; display: inline-flex; align-items: center; justify-content: center; font-size: 9px; font-weight: 800; flex-shrink: 0; }
   .totals { margin-top: 12px; display: flex; flex-wrap: wrap; gap: 8px; justify-content: flex-end; }
   .tot { border: 1px solid #cbd5e1; border-radius: 6px; padding: 6px 10px; min-width: 180px; display: flex; justify-content: space-between; gap: 12px; }
   .exec { margin-bottom: 10px; }
@@ -1647,7 +1800,7 @@ function exportPDF(opts: {
   footer { margin-top: 18px; border-top: 1px solid #e2e8f0; padding-top: 6px; display: flex; justify-content: space-between; color: #64748b; font-size: 10px; }
   thead { display: table-header-group; }
   tr { page-break-inside: avoid; }
-  @media print { .card { -webkit-print-color-adjust: exact; print-color-adjust: exact; } body { padding: 0; } th { -webkit-print-color-adjust: exact; print-color-adjust: exact; } tr:nth-child(even) td, .filters { -webkit-print-color-adjust: exact; print-color-adjust: exact; } }
+  @media print { .card { -webkit-print-color-adjust: exact; print-color-adjust: exact; } body { padding: 0; } th { -webkit-print-color-adjust: exact; print-color-adjust: exact; } tr:nth-child(even) td, .filters, .bank .mono { -webkit-print-color-adjust: exact; print-color-adjust: exact; } }
 </style></head><body>
 <header><div><h1>${htmlEscape(opts.company)}</h1><h2>${htmlEscape(opts.title)}</h2></div>
 <div class="meta">Salaba Treasury &amp; Payments Tracker<br/>Exported: ${htmlEscape(exported)}<br/>Rows: ${opts.rows.length}</div></header>
@@ -4835,6 +4988,7 @@ function FacilitiesTab({
       headers: facHeaders,
       rows: facRows(),
       numericCols: [3, 4, 5, 7, 9],
+      bank: { col: 0, logos: visibleFacilities.map((f) => f.logo_url) },
       totals: [
         ['Facilities', String(visibleFacilities.length)],
         ['Frozen', String(visibleFacilities.filter((f) => f.is_frozen).length)],
@@ -4900,6 +5054,7 @@ function FacilitiesTab({
       headers: ddHeaders,
       rows: ddRows(),
       numericCols: [3, 7, 8, 9, 10, 11],
+      bank: { col: 0, logos: visibleDrawdowns.map((d) => facilityById.get(d.facility_id)?.logo_url ?? null) },
       totals: [
         ['Drawdowns', String(visibleDrawdowns.length)],
         ['Principal', by((d) => d.principal_amount)],
@@ -5195,7 +5350,7 @@ function FacilitiesTab({
                     >
                       <td className="min-w-[220px] px-4 py-3">
                         <div className="flex items-center justify-between gap-2">
-                          <span className="font-semibold text-slate-800">{f.lender_name}</span>
+                          <BankBadge name={f.lender_name} logoUrl={f.logo_url} size="md" />
                           <span className="text-xs text-slate-500">{pct.toFixed(1)}%</span>
                         </div>
                         {f.is_frozen && <FrozenBadge facility={f} />}
@@ -5286,7 +5441,7 @@ function FacilitiesTab({
                   className={`space-y-3 px-4 py-4 transition ${active ? 'bg-emerald-50' : 'active:bg-slate-50'}`}
                 >
                   <div className="flex items-center justify-between gap-2">
-                    <p className="min-w-0 break-words text-base font-semibold text-slate-800">{f.lender_name}</p>
+                    <BankBadge name={f.lender_name} logoUrl={f.logo_url} size="md" nameClassName="text-base font-semibold text-slate-800" />
                     <span className="shrink-0 text-xs font-semibold text-slate-500">{pct.toFixed(1)}% used</span>
                   </div>
                   {f.is_frozen && <FrozenBadge facility={f} />}
@@ -5462,8 +5617,13 @@ function FacilitiesTab({
           <h2 className="flex flex-wrap items-center gap-2 text-sm font-bold text-slate-700">
             <Banknote className="h-4 w-4 text-emerald-600" /> Facility Drawdowns
             {selectedFacility && (
-              <span className="rounded-full bg-emerald-100 px-2 py-0.5 text-xs font-semibold text-emerald-700">
-                {facilityById.get(selectedFacility)?.lender_name ?? ''}
+              <span className="rounded-full bg-emerald-100 py-0.5 pl-0.5 pr-2 text-xs font-semibold text-emerald-700">
+                <BankBadge
+                  name={facilityById.get(selectedFacility)?.lender_name ?? ''}
+                  logoUrl={facilityById.get(selectedFacility)?.logo_url}
+                  nameClassName="font-semibold text-emerald-700"
+                  className="gap-1.5"
+                />
               </span>
             )}
             <span className="text-slate-400">({visibleDrawdowns.length})</span>
@@ -5510,7 +5670,12 @@ function FacilitiesTab({
                   return (
                     <tr key={d.id} className={`hover:bg-slate-50 ${d.is_repaid ? 'text-slate-400' : ''}`}>
                       <td className="whitespace-nowrap px-4 py-3 font-medium" title={d.notes || undefined}>
-                        {f?.lender_name ?? '—'}
+                        <BankBadge
+                          name={f?.lender_name ?? '—'}
+                          logoUrl={f?.logo_url}
+                          nameClassName={`font-semibold ${d.is_repaid ? 'text-slate-400' : 'text-slate-800'}`}
+                          className={d.is_repaid ? 'opacity-70' : ''}
+                        />
                         {(() => {
                           const n = parseDrawdownNotes(d.notes);
                           return (
@@ -5640,7 +5805,7 @@ function FacilitiesTab({
                 <div key={d.id} className={`space-y-3 px-4 py-4 ${d.is_repaid ? 'opacity-70' : ''}`}>
                   <div className="flex items-start justify-between gap-2">
                     <div className="min-w-0">
-                      <p className="break-words text-base font-semibold text-slate-800">{f?.lender_name ?? '—'}</p>
+                      <BankBadge name={f?.lender_name ?? '—'} logoUrl={f?.logo_url} size="md" nameClassName="text-base font-semibold text-slate-800" />
                       {(() => {
                         const n = parseDrawdownNotes(d.notes);
                         return (
@@ -6997,7 +7162,7 @@ function DeductionModal({
         <div className="rounded-lg bg-slate-50 p-3 text-sm">
           <div className="flex justify-between">
             <span className="text-slate-500">Lender</span>
-            <span className="font-semibold">{facility?.lender_name ?? '—'}</span>
+            <BankBadge name={facility?.lender_name ?? '—'} logoUrl={facility?.logo_url} nameClassName="font-semibold" />
           </div>
           <div className="mt-1 flex justify-between">
             <span className="text-slate-500">Repayment Date</span>
@@ -7216,6 +7381,7 @@ function EditFacilityModal({
   notify: Notify;
 }) {
   const [lender, setLender] = useState(facility.lender_name);
+  const [logoUrl, setLogoUrl] = useState(facility.logo_url ?? '');
   const [limit, setLimit] = useState(String(facility.total_limit));
   const [fee, setFee] = useState(String(facility.admin_fee_rate));
   const [currency, setCurrency] = useState<Currency>(facility.currency);
@@ -7230,6 +7396,10 @@ function EditFacilityModal({
     }
     if (num(fee) < 0) {
       notify('Admin fee rate cannot be negative.', 'error');
+      return;
+    }
+    if (logoUrl.trim() && !safeLogoUrl(logoUrl)) {
+      notify('Bank Logo URL must be a full http(s):// link (or leave it empty).', 'error');
       return;
     }
     if (totalLimit < utilized - 0.005) {
@@ -7247,7 +7417,7 @@ function EditFacilityModal({
     setBusy(true);
     const { error } = await supabase
       .from('credit_facilities')
-      .update({ lender_name: lender.trim(), total_limit: totalLimit, admin_fee_rate: num(fee), currency })
+      .update({ lender_name: lender.trim(), logo_url: safeLogoUrl(logoUrl), total_limit: totalLimit, admin_fee_rate: num(fee), currency })
       .eq('id', facility.id);
     setBusy(false);
     if (error) {
@@ -7266,6 +7436,7 @@ function EditFacilityModal({
           <label className={labelCls}>Lender Name</label>
           <input className={inputCls} value={lender} onChange={(e) => setLender(e.target.value)} required />
         </div>
+        <LogoUrlField value={logoUrl} onChange={setLogoUrl} bankName={lender} />
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
           <div>
             <label className={labelCls}>General Limit</label>
@@ -7554,6 +7725,7 @@ function AddFacilityModal({
   notify: Notify;
 }) {
   const [lender, setLender] = useState('');
+  const [logoUrl, setLogoUrl] = useState('');
   const [limit, setLimit] = useState('');
   const [fee, setFee] = useState('');
   const [currency, setCurrency] = useState<Currency>('SAR');
@@ -7566,10 +7738,15 @@ function AddFacilityModal({
       notify('Lender name and a positive limit are required.', 'error');
       return;
     }
+    if (logoUrl.trim() && !safeLogoUrl(logoUrl)) {
+      notify('Bank Logo URL must be a full http(s):// link (or leave it empty).', 'error');
+      return;
+    }
     setBusy(true);
     const { error } = await supabase.from('credit_facilities').insert({
       company_id: companyId,
       lender_name: lender.trim(),
+      logo_url: safeLogoUrl(logoUrl),
       total_limit: totalLimit,
       admin_fee_rate: num(fee),
       currency,
@@ -7591,6 +7768,7 @@ function AddFacilityModal({
           <label className={labelCls}>Lender Name</label>
           <input className={inputCls} value={lender} onChange={(e) => setLender(e.target.value)} required />
         </div>
+        <LogoUrlField value={logoUrl} onChange={setLogoUrl} bankName={lender} />
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
           <div>
             <label className={labelCls}>General Limit</label>
