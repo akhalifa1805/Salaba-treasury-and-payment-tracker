@@ -274,7 +274,7 @@ const mapFacility = (r: Row): Facility => ({
   id: str(r.id),
   company_id: str(r.company_id),
   lender_name: str(r.lender_name),
-  logo_url: safeLogoUrl(strOrNull(r.logo_url)),
+  logo_url: strOrNull(typeof r.logo_url === 'string' ? r.logo_url.trim() : r.logo_url),
   total_limit: num(r.total_limit),
   admin_fee_rate: num(r.admin_fee_rate),
   currency: asCurrency(r.currency),
@@ -1562,11 +1562,25 @@ function KpiBar({
 /* Bank logos & monograms                                              */
 /* ------------------------------------------------------------------ */
 
-/** Accepts only http(s) URLs or inline data:image URIs; anything else is treated as "no logo". */
+/**
+ * Normalises a stored/typed logo link into a loadable URL, or null when unusable.
+ * Tolerates what is commonly pasted into Supabase: surrounding spaces/quotes, missing scheme
+ * ("www.bank.com/logo.png"), protocol-relative "//cdn…", spaces inside the path, and Supabase
+ * Storage paths ("/storage/v1/object/public/…"). Only http(s), data:image and blob: URLs are allowed.
+ */
 function safeLogoUrl(u: string | null | undefined): string | null {
-  const t = (u ?? '').trim();
+  let t = (u ?? '').trim().replace(/^["'<\s]+|["'>\s]+$/g, '');
   if (!t) return null;
-  return /^https?:\/\/\S+$/i.test(t) || /^data:image\/[a-z0-9.+-]+[;,]/i.test(t) ? t : null;
+  if (/^data:image\/[a-z0-9.+-]+[;,]/i.test(t) || /^blob:/i.test(t)) return t;
+  if (t.startsWith('//')) t = `https:${t}`;
+  else if (/^\/?storage\/v1\//i.test(t) && SUPABASE_URL) t = `${SUPABASE_URL.replace(/\/+$/, '')}/${t.replace(/^\/+/, '')}`;
+  else if (!/^[a-z][a-z0-9+.-]*:/i.test(t) && /^[a-z0-9-]+(\.[a-z0-9-]+)+(:\d+)?(\/|$)/i.test(t)) t = `https://${t}`;
+  if (!/^https?:\/\//i.test(t)) return null;
+  try {
+    return new URL(t.replace(/\s/g, '%20')).href;
+  } catch {
+    return null;
+  }
 }
 
 const MONOGRAM_SKIP = new Set(['al', 'el', 'the', 'bank', 'of', 'and', '&', 'co', 'company', 'ltd', 'plc', 'bsc', 'sa', 'ag', 'banque', 'بنك', 'مصرف']);
@@ -1625,9 +1639,12 @@ function BankBadge({
   nameClassName?: string;
 }) {
   const url = safeLogoUrl(logoUrl);
-  // Remember which URL failed, so editing the URL automatically retries without an effect.
-  const [failedUrl, setFailedUrl] = useState<string | null>(null);
-  const showLogo = url !== null && failedUrl !== url;
+  // Load attempts per URL: 0 = no-referrer, 1 = retry with the browser's default referrer
+  // (some CDNs reject referrer-less requests), 2 = give up → monogram. Keyed by URL so an
+  // edited link starts fresh without an effect.
+  const [attempt, setAttempt] = useState<{ url: string | null; n: number }>({ url: null, n: 0 });
+  const tries = attempt.url === url ? attempt.n : 0;
+  const showLogo = url !== null && tries < 2;
   const box = size === 'lg' ? 'h-10 w-10 text-sm' : size === 'md' ? 'h-7 w-7 text-[11px]' : 'h-6 w-6 text-[10px]';
   const display = name.trim() || '—';
   const [bg, fg] = monogramColor(display);
@@ -1635,17 +1652,18 @@ function BankBadge({
     <span className={`inline-flex min-w-0 items-center gap-2 ${className}`}>
       {showLogo ? (
         <img
+          key={`${url}#${tries}`}
           src={url}
           alt={`${display} logo`}
           className={`${box} shrink-0 rounded-md border border-slate-200 bg-white object-contain p-0.5`}
-          loading="lazy"
-          referrerPolicy="no-referrer"
-          onError={() => setFailedUrl(url)}
+          decoding="async"
+          referrerPolicy={tries === 0 ? 'no-referrer' : undefined}
+          onError={() => setAttempt({ url, n: tries + 1 })}
         />
       ) : (
         <span
           aria-hidden={showName}
-          title={showName ? undefined : display}
+          title={url ? `Logo could not be loaded: ${url}` : showName ? undefined : display}
           className={`${box} inline-flex shrink-0 select-none items-center justify-center rounded-full font-bold leading-none ring-1 ring-black/5`}
           style={{ backgroundColor: bg, color: fg }}
         >
@@ -1668,8 +1686,10 @@ function LogoUrlField({ value, onChange, bankName }: { value: string; onChange: 
       </label>
       <div className="flex items-center gap-3">
         <input
-          type="url"
+          type="text"
           inputMode="url"
+          autoComplete="off"
+          spellCheck={false}
           className={`${inputCls} ${invalid ? 'border-red-400 focus:border-red-500 focus:ring-red-200' : ''}`}
           value={value}
           onChange={(e) => onChange(e.target.value)}
@@ -1681,7 +1701,7 @@ function LogoUrlField({ value, onChange, bankName }: { value: string; onChange: 
       </div>
       <p className={`mt-1 text-xs ${invalid ? 'text-red-600' : 'text-slate-400'}`}>
         {invalid
-          ? 'Use a full http(s):// image link.'
+          ? 'Not a usable image link — use e.g. https://example.com/logo.png'
           : 'Public PNG/SVG/JPG link. If it fails to load, a monogram of the bank name is shown instead.'}
       </p>
     </div>
@@ -4879,6 +4899,24 @@ function FacilitiesTab({
   }, [companyId]);
 
   const facilityById = useMemo(() => new Map(facilities.map((f) => [f.id, f])), [facilities]);
+  // Bank logo resolution: a facility's own logo first, else any facility of the same bank
+  // (lender name, case-insensitive) that has one — so one saved logo brands every row of that bank.
+  const logoByLender = useMemo(() => {
+    const m = new Map<string, string>();
+    for (const f of facilities) {
+      const u = safeLogoUrl(f.logo_url);
+      const k = f.lender_name.trim().toLowerCase();
+      if (u && k && !m.has(k)) m.set(k, u);
+    }
+    return m;
+  }, [facilities]);
+  const logoFor = useCallback(
+    (f: Facility | null | undefined): string | null =>
+      f ? safeLogoUrl(f.logo_url) ?? logoByLender.get(f.lender_name.trim().toLowerCase()) ?? null : null,
+    [logoByLender],
+  );
+  /** Drawdown → logo: match by facility_id, then by bank name (case-insensitive). */
+  const drawdownLogo = useCallback((d: Drawdown): string | null => logoFor(facilityById.get(d.facility_id)), [logoFor, facilityById]);
 
   // Drop a selected lender from the drawdown form once it becomes frozen.
   useEffect(() => {
@@ -4988,7 +5026,7 @@ function FacilitiesTab({
       headers: facHeaders,
       rows: facRows(),
       numericCols: [3, 4, 5, 7, 9],
-      bank: { col: 0, logos: visibleFacilities.map((f) => f.logo_url) },
+      bank: { col: 0, logos: visibleFacilities.map((f) => logoFor(f)) },
       totals: [
         ['Facilities', String(visibleFacilities.length)],
         ['Frozen', String(visibleFacilities.filter((f) => f.is_frozen).length)],
@@ -5054,7 +5092,7 @@ function FacilitiesTab({
       headers: ddHeaders,
       rows: ddRows(),
       numericCols: [3, 7, 8, 9, 10, 11],
-      bank: { col: 0, logos: visibleDrawdowns.map((d) => facilityById.get(d.facility_id)?.logo_url ?? null) },
+      bank: { col: 0, logos: visibleDrawdowns.map((d) => drawdownLogo(d)) },
       totals: [
         ['Drawdowns', String(visibleDrawdowns.length)],
         ['Principal', by((d) => d.principal_amount)],
@@ -5350,7 +5388,7 @@ function FacilitiesTab({
                     >
                       <td className="min-w-[220px] px-4 py-3">
                         <div className="flex items-center justify-between gap-2">
-                          <BankBadge name={f.lender_name} logoUrl={f.logo_url} size="md" />
+                          <BankBadge name={f.lender_name} logoUrl={logoFor(f)} size="md" />
                           <span className="text-xs text-slate-500">{pct.toFixed(1)}%</span>
                         </div>
                         {f.is_frozen && <FrozenBadge facility={f} />}
@@ -5441,7 +5479,7 @@ function FacilitiesTab({
                   className={`space-y-3 px-4 py-4 transition ${active ? 'bg-emerald-50' : 'active:bg-slate-50'}`}
                 >
                   <div className="flex items-center justify-between gap-2">
-                    <BankBadge name={f.lender_name} logoUrl={f.logo_url} size="md" nameClassName="text-base font-semibold text-slate-800" />
+                    <BankBadge name={f.lender_name} logoUrl={logoFor(f)} size="md" nameClassName="text-base font-semibold text-slate-800" />
                     <span className="shrink-0 text-xs font-semibold text-slate-500">{pct.toFixed(1)}% used</span>
                   </div>
                   {f.is_frozen && <FrozenBadge facility={f} />}
@@ -5620,7 +5658,7 @@ function FacilitiesTab({
               <span className="rounded-full bg-emerald-100 py-0.5 pl-0.5 pr-2 text-xs font-semibold text-emerald-700">
                 <BankBadge
                   name={facilityById.get(selectedFacility)?.lender_name ?? ''}
-                  logoUrl={facilityById.get(selectedFacility)?.logo_url}
+                  logoUrl={logoFor(facilityById.get(selectedFacility))}
                   nameClassName="font-semibold text-emerald-700"
                   className="gap-1.5"
                 />
@@ -5672,7 +5710,7 @@ function FacilitiesTab({
                       <td className="whitespace-nowrap px-4 py-3 font-medium" title={d.notes || undefined}>
                         <BankBadge
                           name={f?.lender_name ?? '—'}
-                          logoUrl={f?.logo_url}
+                          logoUrl={drawdownLogo(d)}
                           nameClassName={`font-semibold ${d.is_repaid ? 'text-slate-400' : 'text-slate-800'}`}
                           className={d.is_repaid ? 'opacity-70' : ''}
                         />
@@ -5805,7 +5843,7 @@ function FacilitiesTab({
                 <div key={d.id} className={`space-y-3 px-4 py-4 ${d.is_repaid ? 'opacity-70' : ''}`}>
                   <div className="flex items-start justify-between gap-2">
                     <div className="min-w-0">
-                      <BankBadge name={f?.lender_name ?? '—'} logoUrl={f?.logo_url} size="md" nameClassName="text-base font-semibold text-slate-800" />
+                      <BankBadge name={f?.lender_name ?? '—'} logoUrl={drawdownLogo(d)} size="md" nameClassName="text-base font-semibold text-slate-800" />
                       {(() => {
                         const n = parseDrawdownNotes(d.notes);
                         return (
