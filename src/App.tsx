@@ -1751,8 +1751,11 @@ function exportPDF(opts: {
   rows: Cell[][];
   numericCols: number[];
   totals: [string, string][];
-  /** Optional bank column: renders a logo (or monogram fallback) before the name in column `col`; `logos[i]` belongs to `rows[i]`. */
-  bank?: { col: number; logos: (string | null)[] };
+  /**
+   * Optional bank column: renders a logo (or monogram fallback) before the name in column `col`; `logos[i]` belongs to `rows[i]`.
+   * `plain[i] === true` keeps that row's cell as plain text (e.g. operational payees in a mixed list).
+   */
+  bank?: { col: number; logos: (string | null)[]; plain?: boolean[] };
   /** Optional executive summary sections printed above the table. */
   summary?: { title: string; cards: { label: string; value: string; sub?: string; tone?: 'good' | 'bad' | 'neutral' }[] }[];
 }): boolean {
@@ -1771,7 +1774,7 @@ function exportPDF(opts: {
     return `<span class="bank">${img}${mono}<b>${htmlEscape(name)}</b></span>`;
   };
   const renderCell = (c: Cell, i: number, ri: number): string =>
-    opts.bank && i === opts.bank.col && typeof c === 'string' && c !== ''
+    opts.bank && i === opts.bank.col && typeof c === 'string' && c !== '' && !opts.bank.plain?.[ri]
       ? bankCell(c, safeLogoUrl(opts.bank.logos[ri]))
       : htmlEscape(fmtCell(c));
   const thead = opts.headers.map((h, i) => `<th class="${num.has(i) ? 'n' : ''}">${htmlEscape(h)}</th>`).join('');
@@ -3385,6 +3388,32 @@ function PayablesTab({
     [drawdownById, facilityById, payeeName],
   );
 
+  // Bank logos: first facility logo per lender name (case-insensitive), same rule as the Facilities tab.
+  const logoByLender = useMemo(() => {
+    const m = new Map<string, string>();
+    for (const f of facilities) {
+      const u = safeLogoUrl(f.logo_url);
+      const k = f.lender_name.trim().toLowerCase();
+      if (u && k && !m.has(k)) m.set(k, u);
+    }
+    return m;
+  }, [facilities]);
+  /** True when the row is a bank repayment (flagged, or linked to a drawdown). */
+  const isBankRow = (p: Payable): boolean => p.is_bank_repayment || !!p.drawdown_id;
+  /**
+   * Bank logo for a bank repayment: drawdown → facility logo, else the lender-name match
+   * (also covers repayments whose payee is just named after the bank). null for operational payees.
+   */
+  const partyLogo = useCallback(
+    (p: Payable): string | null => {
+      if (!p.is_bank_repayment && !p.drawdown_id) return null;
+      const d = p.drawdown_id ? drawdownById.get(p.drawdown_id) : undefined;
+      const f = d ? facilityById.get(d.facility_id) : undefined;
+      return safeLogoUrl(f?.logo_url) ?? logoByLender.get(partyName(p).trim().toLowerCase()) ?? null;
+    },
+    [drawdownById, facilityById, logoByLender, partyName],
+  );
+
   /** Active drawdowns that have no linked row in the unified schedule yet (e.g. created before the sync feature). */
   const unsyncedDrawdowns = useMemo(() => {
     const linked = new Set(payables.map((p) => p.drawdown_id).filter((x): x is string => !!x));
@@ -3542,6 +3571,7 @@ function PayablesTab({
       headers: exportHeaders,
       rows: exportRows(),
       numericCols: [7, 8, 9],
+      bank: { col: 3, logos: visible.map((p) => partyLogo(p)), plain: visible.map((p) => !isBankRow(p)) },
       summary: [
         {
           title: 'Executive Treasury Summary (SAR equivalent)',
@@ -3840,7 +3870,9 @@ function PayablesTab({
                       <td className="px-4 py-3">
                         <TypeBadge bank={p.is_bank_repayment} />
                       </td>
-                      <td className="px-4 py-3">{partyName(p)}</td>
+                      <td className="px-4 py-3">
+                        {isBankRow(p) ? <BankBadge name={partyName(p)} logoUrl={partyLogo(p)} size="sm" /> : partyName(p)}
+                      </td>
                       <td className="px-4 py-3 text-slate-600">{categoryName.get(p.category_id ?? '') ?? '—'}</td>
                       <td className="max-w-xs px-4 py-3 text-slate-600">
                         <span className="line-clamp-2">{p.description || '—'}</span>
@@ -3914,7 +3946,11 @@ function PayablesTab({
                     <CountdownBadge dueDate={p.due_date} status={p.status} />
                   </div>
                   <div className="flex items-start justify-between gap-2">
-                    <p className="min-w-0 break-words text-base font-semibold text-slate-800">{partyName(p)}</p>
+                    {isBankRow(p) ? (
+                      <BankBadge name={partyName(p)} logoUrl={partyLogo(p)} size="sm" nameClassName="text-base font-semibold text-slate-800" />
+                    ) : (
+                      <p className="min-w-0 break-words text-base font-semibold text-slate-800">{partyName(p)}</p>
+                    )}
                     <StatusBadge status={p.status} />
                   </div>
                   <div className="flex flex-wrap items-center gap-2">
