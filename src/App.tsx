@@ -9,7 +9,7 @@
  * Security note: all access control is ultimately enforced by Supabase RLS.
  * The role checks in this file only shape the UI (hide / disable write actions).
  */
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import type { FormEvent, MouseEvent as ReactMouseEvent, ReactNode } from 'react';
 import { createClient } from '@supabase/supabase-js';
@@ -26,6 +26,7 @@ import {
   Eye,
   EyeOff,
   ChevronDown,
+  ChevronRight,
   CircleDollarSign,
   Crown,
   FileSpreadsheet,
@@ -36,6 +37,7 @@ import {
   Hash,
   Landmark,
   Layers,
+  LayoutDashboard,
   Lightbulb,
   Loader2,
   Lock,
@@ -53,6 +55,7 @@ import {
   Shield,
   Snowflake,
   Sparkles,
+  Table2,
   Tags,
   Trash2,
   TrendingDown,
@@ -1866,6 +1869,59 @@ const countdownText = (dueDate: string, status: PayableStatus): string => {
   return `${d}d left`;
 };
 
+/* Payments table view mode (Executive / Detailed) — UI preference only, persisted per browser */
+type PaymentsViewMode = 'executive' | 'detailed';
+const PAYMENTS_VIEW_KEY = 'salaba.payments.viewMode';
+
+function readPaymentsViewMode(): PaymentsViewMode {
+  try {
+    return window.localStorage.getItem(PAYMENTS_VIEW_KEY) === 'detailed' ? 'detailed' : 'executive';
+  } catch {
+    return 'executive';
+  }
+}
+
+function usePaymentsViewMode(): [PaymentsViewMode, (m: PaymentsViewMode) => void] {
+  const [mode, setMode] = useState<PaymentsViewMode>(readPaymentsViewMode);
+  const update = useCallback((m: PaymentsViewMode) => {
+    setMode(m);
+    try {
+      window.localStorage.setItem(PAYMENTS_VIEW_KEY, m);
+    } catch {
+      /* storage unavailable (private mode) — keep in-memory choice */
+    }
+  }, []);
+  return [mode, update];
+}
+
+function ViewModeToggle({ mode, onChange }: { mode: PaymentsViewMode; onChange: (m: PaymentsViewMode) => void }) {
+  const opts: { key: PaymentsViewMode; label: string; icon: ReactNode; hint: string }[] = [
+    { key: 'executive', label: 'Executive View', icon: <LayoutDashboard className="h-3.5 w-3.5" />, hint: 'Compact management view (5 columns, expandable rows)' },
+    { key: 'detailed', label: 'Detailed View', icon: <Table2 className="h-3.5 w-3.5" />, hint: 'Full accounting view (all columns)' },
+  ];
+  return (
+    <div role="group" aria-label="Table view mode" className="hidden items-center rounded-lg border border-slate-200 bg-slate-100 p-0.5 md:inline-flex">
+      {opts.map((o) => {
+        const active = mode === o.key;
+        return (
+          <button
+            key={o.key}
+            type="button"
+            aria-pressed={active}
+            title={o.hint}
+            onClick={() => onChange(o.key)}
+            className={`inline-flex items-center gap-1.5 whitespace-nowrap rounded-md px-3 py-1.5 text-xs font-semibold transition ${
+              active ? 'bg-white text-emerald-700 shadow-sm ring-1 ring-slate-200' : 'text-slate-500 hover:text-slate-700'
+            }`}
+          >
+            {o.icon} {o.label}
+          </button>
+        );
+      })}
+    </div>
+  );
+}
+
 function ExportButtons({ onExcel, onPdf, count }: { onExcel: () => void; onPdf: () => void; count: number }) {
   return (
     <div className="flex gap-2">
@@ -3352,6 +3408,15 @@ function PayablesTab({
 
   const [search, setSearch] = useState('');
   const [hidePaid, setHidePaid] = useState(true);
+  const [viewMode, setViewMode] = usePaymentsViewMode();
+  const [expandedIds, setExpandedIds] = useState<Set<string>>(() => new Set());
+  const toggleExpanded = (id: string) =>
+    setExpandedIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
   const [syncing, setSyncing] = useState(false);
   const [showCategories, setShowCategories] = useState(false);
   const [payTarget, setPayTarget] = useState<Payable | null>(null);
@@ -3825,6 +3890,7 @@ function PayablesTab({
                 Sync bank repayments ({syncCount})
               </button>
             )}
+            <ViewModeToggle mode={viewMode} onChange={setViewMode} />
             <ExportButtons onExcel={onExcel} onPdf={onPdf} count={visible.length} />
             <div className="relative w-full sm:w-64">
               <Search className="pointer-events-none absolute left-2.5 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
@@ -3838,95 +3904,237 @@ function PayablesTab({
         </div>
         <FilterChipsBar cols={payCols} filters={payFilters} extras={searchChip} onClearAll={clearAll} />
         <MobileFilterBar cols={payCols} rows={baseRows} filters={payFilters} />
-        <div className="hidden overflow-x-auto md:block">
-          <table className="min-w-full divide-y divide-slate-200 text-sm">
-            <thead className="bg-slate-50 text-left text-xs font-semibold uppercase tracking-wide text-slate-500">
-              <tr>
-                <FilterTh label="Due Date" col={pc.due} rows={baseRows} filters={payFilters} />
-                <FilterTh label="Countdown" col={pc.countdown} rows={baseRows} filters={payFilters} />
-                <FilterTh label="Type" col={pc.type} rows={baseRows} filters={payFilters} />
-                <FilterTh label="Payee / Lender" col={pc.party} rows={baseRows} filters={payFilters} />
-                <FilterTh label="Category" col={pc.category} rows={baseRows} filters={payFilters} />
-                <FilterTh label="Description" col={pc.description} rows={baseRows} filters={payFilters} />
-                <FilterTh label="Total" col={pc.total} rows={baseRows} filters={payFilters} align="right" />
-                <th className="px-4 py-3 text-right">Paid</th>
-                <FilterTh label="Outstanding" col={pc.outstanding} rows={baseRows} filters={payFilters} align="right" />
-                <FilterTh label="Status" col={pc.status} rows={baseRows} filters={payFilters} />
-                {canWrite && <th className="px-4 py-3 text-right">Actions</th>}
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-slate-100">
-              {visible.length === 0 ? (
-                <EmptyRow colSpan={canWrite ? 11 : 10} text="No obligations to display." />
-              ) : (
-                visible.map((p) => {
-                  const outstanding = Math.max(0, p.total_amount - p.paid_amount);
-                  return (
-                    <tr key={p.id} className="hover:bg-slate-50">
-                      <td className="whitespace-nowrap px-4 py-3 font-medium">{fmtDate(p.due_date)}</td>
-                      <td className="px-4 py-3">
-                        <CountdownBadge dueDate={p.due_date} status={p.status} />
-                      </td>
-                      <td className="px-4 py-3">
-                        <TypeBadge bank={p.is_bank_repayment} />
-                      </td>
-                      <td className="px-4 py-3">
-                        {isBankRow(p) ? <BankBadge name={partyName(p)} logoUrl={partyLogo(p)} size="sm" /> : partyName(p)}
-                      </td>
-                      <td className="px-4 py-3 text-slate-600">{categoryName.get(p.category_id ?? '') ?? '—'}</td>
-                      <td className="max-w-xs px-4 py-3 text-slate-600">
-                        <span className="line-clamp-2">{p.description || '—'}</span>
-                        {p.is_recurring && p.recurring_interval && (
-                          <span className="mt-1 inline-flex items-center gap-1 rounded bg-violet-50 px-1.5 py-0.5 text-[11px] font-semibold text-violet-700">
-                            <RotateCcw className="h-3 w-3" /> {p.recurring_interval}
-                          </span>
-                        )}
-                      </td>
-                      <td className="whitespace-nowrap px-4 py-3 text-right font-medium">{fmtMoney(p.total_amount, p.currency)}</td>
-                      <td className="whitespace-nowrap px-4 py-3 text-right text-slate-600">{fmtMoney(p.paid_amount, p.currency)}</td>
-                      <td className="whitespace-nowrap px-4 py-3 text-right font-semibold">{fmtMoney(outstanding, p.currency)}</td>
-                      <td className="px-4 py-3">
-                        <StatusBadge status={p.status} />
-                      </td>
-                      {canWrite && (
-                        <td className="whitespace-nowrap px-4 py-3 text-right">
-                          <div className="flex items-center justify-end gap-1">
-                            {p.status !== 'Paid' && (
+        {viewMode === 'executive' ? (
+          <div className="hidden overflow-x-auto md:block">
+            <table className="min-w-full divide-y divide-slate-200 text-sm">
+              <thead className="bg-slate-50 text-left text-xs font-semibold uppercase tracking-wide text-slate-500">
+                <tr>
+                  <FilterTh label="Payee / Lender" col={pc.party} rows={baseRows} filters={payFilters} />
+                  <FilterTh label="Due Date" col={pc.due} rows={baseRows} filters={payFilters} />
+                  <FilterTh label="Countdown" col={pc.countdown} rows={baseRows} filters={payFilters} />
+                  <FilterTh label="Outstanding Amount" col={pc.outstanding} rows={baseRows} filters={payFilters} align="right" />
+                  <th className="px-4 py-3 text-right">Actions</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {visible.length === 0 ? (
+                  <EmptyRow colSpan={5} text="No obligations to display." />
+                ) : (
+                  visible.map((p) => {
+                    const outstanding = Math.max(0, p.total_amount - p.paid_amount);
+                    const open = expandedIds.has(p.id);
+                    const bank = isBankRow(p);
+                    return (
+                      <Fragment key={p.id}>
+                        <tr
+                          className={`cursor-pointer transition-colors ${open ? 'bg-emerald-50/40' : 'hover:bg-slate-50'}`}
+                          onClick={() => toggleExpanded(p.id)}
+                          aria-expanded={open}
+                        >
+                          <td className="px-5 py-4">
+                            <div className="flex flex-col items-start gap-1">
+                              {bank ? (
+                                <BankBadge name={partyName(p)} logoUrl={partyLogo(p)} size="sm" nameClassName="font-semibold text-slate-800" />
+                              ) : (
+                                <span className="font-semibold text-slate-800">{partyName(p)}</span>
+                              )}
+                              <span
+                                className={`inline-flex items-center gap-0.5 rounded px-1.5 py-px text-[10px] font-semibold uppercase tracking-wide ${
+                                  p.is_bank_repayment ? 'bg-indigo-50 text-indigo-600' : 'bg-slate-100 text-slate-500'
+                                }`}
+                              >
+                                {p.is_bank_repayment ? <Landmark className="h-2.5 w-2.5" /> : <Wallet className="h-2.5 w-2.5" />}
+                                {p.is_bank_repayment ? 'Bank' : 'Vendor'}
+                              </span>
+                            </div>
+                          </td>
+                          <td className="whitespace-nowrap px-5 py-4 font-medium text-slate-700">{fmtDate(p.due_date)}</td>
+                          <td className="px-5 py-4">
+                            <CountdownBadge dueDate={p.due_date} status={p.status} />
+                          </td>
+                          <td className={`whitespace-nowrap px-5 py-4 text-right text-base font-bold ${outstanding > 0 ? 'text-slate-900' : 'text-emerald-700'}`}>
+                            {fmtMoney(outstanding, p.currency)}
+                          </td>
+                          <td className="whitespace-nowrap px-5 py-4 text-right">
+                            <div className="flex items-center justify-end gap-1.5">
+                              {canWrite && p.status !== 'Paid' && (
+                                <button
+                                  type="button"
+                                  className="inline-flex items-center gap-1 rounded-md bg-emerald-50 px-2.5 py-1 text-xs font-semibold text-emerald-700 hover:bg-emerald-100"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    setPayTarget(p);
+                                  }}
+                                >
+                                  <Banknote className="h-3.5 w-3.5" /> Pay
+                                </button>
+                              )}
                               <button
                                 type="button"
-                                className="inline-flex items-center gap-1 rounded-md bg-emerald-50 px-2.5 py-1 text-xs font-semibold text-emerald-700 hover:bg-emerald-100"
-                                onClick={() => setPayTarget(p)}
+                                className="inline-flex items-center justify-center rounded-md p-1.5 text-slate-400 transition hover:bg-slate-100 hover:text-slate-700"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  toggleExpanded(p.id);
+                                }}
+                                title={open ? 'Hide details' : 'Show details'}
+                                aria-label={open ? 'Hide details' : 'Show details'}
                               >
-                                <Banknote className="h-3.5 w-3.5" /> Pay
+                                <ChevronRight className={`h-4 w-4 transition-transform duration-200 ${open ? 'rotate-90' : ''}`} />
                               </button>
-                            )}
-                            <button
-                              type="button"
-                              className="inline-flex items-center justify-center rounded-md p-2 text-slate-400 transition hover:bg-sky-50 hover:text-sky-600 sm:p-1.5"
-                              onClick={() => setEditTarget(p)}
-                              title="Edit"
-                            >
-                              <Pencil className="h-4 w-4" />
-                            </button>
-                            <button
-                              type="button"
-                              className={btnDangerGhost}
-                              onClick={() => void deletePayable(p)}
-                              disabled={!!p.drawdown_id}
-                              title={p.drawdown_id ? 'Managed from the facility drawdown' : 'Delete'}
-                            >
-                              <Trash2 className="h-4 w-4" />
-                            </button>
-                          </div>
+                            </div>
+                          </td>
+                        </tr>
+                        {open && (
+                          <tr className="bg-slate-50/70">
+                            <td colSpan={5} className="px-5 pb-4 pt-1">
+                              <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
+                                <div className="grid grid-cols-2 gap-4 lg:grid-cols-6">
+                                  <div>
+                                    <p className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">Category</p>
+                                    <p className="mt-0.5 text-sm text-slate-700">{categoryName.get(p.category_id ?? '') ?? '—'}</p>
+                                  </div>
+                                  <div className="col-span-2 lg:col-span-2">
+                                    <p className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">Description</p>
+                                    <p className="mt-0.5 whitespace-pre-line break-words text-sm text-slate-700">{p.description || '—'}</p>
+                                    {p.is_recurring && p.recurring_interval && (
+                                      <span className="mt-1 inline-flex items-center gap-1 rounded bg-violet-50 px-1.5 py-0.5 text-[11px] font-semibold text-violet-700">
+                                        <RotateCcw className="h-3 w-3" /> {p.recurring_interval}
+                                      </span>
+                                    )}
+                                  </div>
+                                  <div>
+                                    <p className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">Total</p>
+                                    <p className="mt-0.5 text-sm font-medium text-slate-800">{fmtMoney(p.total_amount, p.currency)}</p>
+                                  </div>
+                                  <div>
+                                    <p className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">Paid</p>
+                                    <p className="mt-0.5 text-sm text-slate-600">{fmtMoney(p.paid_amount, p.currency)}</p>
+                                  </div>
+                                  <div>
+                                    <p className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">Status</p>
+                                    <div className="mt-0.5">
+                                      <StatusBadge status={p.status} />
+                                    </div>
+                                  </div>
+                                </div>
+                                {canWrite && (
+                                  <div className="mt-4 flex items-center justify-end gap-2 border-t border-slate-100 pt-3">
+                                    <button type="button" className={btnSecondary} onClick={() => setEditTarget(p)}>
+                                      <Pencil className="h-4 w-4" /> Edit
+                                    </button>
+                                    <button
+                                      type="button"
+                                      className={`${btnSecondary} text-red-600 hover:bg-red-50`}
+                                      onClick={() => void deletePayable(p)}
+                                      disabled={!!p.drawdown_id}
+                                      title={p.drawdown_id ? 'Managed from the facility drawdown' : 'Delete'}
+                                    >
+                                      <Trash2 className="h-4 w-4" /> {p.drawdown_id ? 'Via drawdown' : 'Delete'}
+                                    </button>
+                                  </div>
+                                )}
+                              </div>
+                            </td>
+                          </tr>
+                        )}
+                      </Fragment>
+                    );
+                  })
+                )}
+              </tbody>
+            </table>
+          </div>
+        ) : (
+          <div className="hidden overflow-x-auto md:block">
+            <table className="min-w-full divide-y divide-slate-200 text-sm">
+              <thead className="bg-slate-50 text-left text-xs font-semibold uppercase tracking-wide text-slate-500">
+                <tr>
+                  <FilterTh label="Due Date" col={pc.due} rows={baseRows} filters={payFilters} />
+                  <FilterTh label="Countdown" col={pc.countdown} rows={baseRows} filters={payFilters} />
+                  <FilterTh label="Type" col={pc.type} rows={baseRows} filters={payFilters} />
+                  <FilterTh label="Payee / Lender" col={pc.party} rows={baseRows} filters={payFilters} />
+                  <FilterTh label="Category" col={pc.category} rows={baseRows} filters={payFilters} />
+                  <FilterTh label="Description" col={pc.description} rows={baseRows} filters={payFilters} />
+                  <FilterTh label="Total" col={pc.total} rows={baseRows} filters={payFilters} align="right" />
+                  <th className="px-4 py-3 text-right">Paid</th>
+                  <FilterTh label="Outstanding" col={pc.outstanding} rows={baseRows} filters={payFilters} align="right" />
+                  <FilterTh label="Status" col={pc.status} rows={baseRows} filters={payFilters} />
+                  {canWrite && <th className="px-4 py-3 text-right">Actions</th>}
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {visible.length === 0 ? (
+                  <EmptyRow colSpan={canWrite ? 11 : 10} text="No obligations to display." />
+                ) : (
+                  visible.map((p) => {
+                    const outstanding = Math.max(0, p.total_amount - p.paid_amount);
+                    return (
+                      <tr key={p.id} className="hover:bg-slate-50">
+                        <td className="whitespace-nowrap px-4 py-3 font-medium">{fmtDate(p.due_date)}</td>
+                        <td className="px-4 py-3">
+                          <CountdownBadge dueDate={p.due_date} status={p.status} />
                         </td>
-                      )}
-                    </tr>
-                  );
-                })
-              )}
-            </tbody>
-          </table>
-        </div>
+                        <td className="px-4 py-3">
+                          <TypeBadge bank={p.is_bank_repayment} />
+                        </td>
+                        <td className="px-4 py-3">
+                          {isBankRow(p) ? <BankBadge name={partyName(p)} logoUrl={partyLogo(p)} size="sm" /> : partyName(p)}
+                        </td>
+                        <td className="px-4 py-3 text-slate-600">{categoryName.get(p.category_id ?? '') ?? '—'}</td>
+                        <td className="max-w-xs px-4 py-3 text-slate-600">
+                          <span className="line-clamp-2">{p.description || '—'}</span>
+                          {p.is_recurring && p.recurring_interval && (
+                            <span className="mt-1 inline-flex items-center gap-1 rounded bg-violet-50 px-1.5 py-0.5 text-[11px] font-semibold text-violet-700">
+                              <RotateCcw className="h-3 w-3" /> {p.recurring_interval}
+                            </span>
+                          )}
+                        </td>
+                        <td className="whitespace-nowrap px-4 py-3 text-right font-medium">{fmtMoney(p.total_amount, p.currency)}</td>
+                        <td className="whitespace-nowrap px-4 py-3 text-right text-slate-600">{fmtMoney(p.paid_amount, p.currency)}</td>
+                        <td className="whitespace-nowrap px-4 py-3 text-right font-semibold">{fmtMoney(outstanding, p.currency)}</td>
+                        <td className="px-4 py-3">
+                          <StatusBadge status={p.status} />
+                        </td>
+                        {canWrite && (
+                          <td className="whitespace-nowrap px-4 py-3 text-right">
+                            <div className="flex items-center justify-end gap-1">
+                              {p.status !== 'Paid' && (
+                                <button
+                                  type="button"
+                                  className="inline-flex items-center gap-1 rounded-md bg-emerald-50 px-2.5 py-1 text-xs font-semibold text-emerald-700 hover:bg-emerald-100"
+                                  onClick={() => setPayTarget(p)}
+                                >
+                                  <Banknote className="h-3.5 w-3.5" /> Pay
+                                </button>
+                              )}
+                              <button
+                                type="button"
+                                className="inline-flex items-center justify-center rounded-md p-2 text-slate-400 transition hover:bg-sky-50 hover:text-sky-600 sm:p-1.5"
+                                onClick={() => setEditTarget(p)}
+                                title="Edit"
+                              >
+                                <Pencil className="h-4 w-4" />
+                              </button>
+                              <button
+                                type="button"
+                                className={btnDangerGhost}
+                                onClick={() => void deletePayable(p)}
+                                disabled={!!p.drawdown_id}
+                                title={p.drawdown_id ? 'Managed from the facility drawdown' : 'Delete'}
+                              >
+                                <Trash2 className="h-4 w-4" />
+                              </button>
+                            </div>
+                          </td>
+                        )}
+                      </tr>
+                    );
+                  })
+                )}
+              </tbody>
+            </table>
+          </div>
+        )}
 
         {/* Mobile: payment cards */}
         <div className="divide-y divide-slate-100 md:hidden">
