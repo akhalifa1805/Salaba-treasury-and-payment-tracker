@@ -82,6 +82,36 @@ const supabase = createClient(
 );
 
 /* ------------------------------------------------------------------ */
+/* Brand identity (Salaba Energy logo, embedded so the file stays      */
+/* self-contained and the logo also works inside PDF export windows)   */
+/* ------------------------------------------------------------------ */
+const APP_NAME = 'Salaba Treasury & Payments Tracker';
+const SALABA_LOGO =
+  'data:image/png;base64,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';
+
+function BrandLogo({ className = 'h-10 w-auto' }: { className?: string }) {
+  return <img src={SALABA_LOGO} alt="Salaba Energy" className={`select-none object-contain ${className}`} draggable={false} />;
+}
+
+/** Sets the browser-tab icon, iOS home-screen icon and a default title at runtime. */
+function applyBrandHead() {
+  if (typeof document === 'undefined') return;
+  const setLink = (rel: string) => {
+    let link = document.head.querySelector<HTMLLinkElement>(`link[rel="${rel}"]`);
+    if (!link) {
+      link = document.createElement('link');
+      link.rel = rel;
+      document.head.appendChild(link);
+    }
+    link.type = 'image/png';
+    link.href = SALABA_LOGO;
+  };
+  setLink('icon');
+  setLink('apple-touch-icon');
+  if (!document.title || /vite|react app/i.test(document.title)) document.title = APP_NAME;
+}
+
+/* ------------------------------------------------------------------ */
 /* Types                                                               */
 /* ------------------------------------------------------------------ */
 
@@ -734,8 +764,9 @@ function EmptyRow({ colSpan, text }: { colSpan: number; text: string }) {
 
 function Footer() {
   return (
-    <footer className="mt-10 border-t border-slate-200 py-6 text-center text-xs text-slate-500">
-      Salaba Treasury &amp; Payments Tracker · Developed by Ahmed Khalifa
+    <footer className="mt-10 flex items-center justify-center gap-2 border-t border-slate-200 py-6 text-center text-xs text-slate-500">
+      <BrandLogo className="h-5 w-auto opacity-80" />
+      <span>Salaba Treasury &amp; Payments Tracker · Developed by Ahmed Khalifa</span>
     </footer>
   );
 }
@@ -747,6 +778,10 @@ function Footer() {
 export default function App() {
   const [session, setSession] = useState<Session | null>(null);
   const [authReady, setAuthReady] = useState(false);
+
+  useEffect(() => {
+    applyBrandHead();
+  }, []);
 
   useEffect(() => {
     if (!IS_CONFIGURED) {
@@ -772,6 +807,7 @@ export default function App() {
     return (
       <div className="flex min-h-screen items-center justify-center bg-slate-50 p-6">
         <div className="max-w-md rounded-2xl border border-red-200 bg-white p-6 text-center shadow">
+          <BrandLogo className="mx-auto mb-4 h-14 w-auto" />
           <AlertTriangle className="mx-auto mb-3 h-10 w-10 text-red-500" />
           <h1 className="mb-2 text-lg font-semibold text-slate-800">Configuration missing</h1>
           <p className="text-sm text-slate-600">
@@ -785,8 +821,9 @@ export default function App() {
 
   if (!authReady) {
     return (
-      <div className="flex min-h-screen items-center justify-center bg-slate-50">
-        <Loader2 className="h-8 w-8 animate-spin text-emerald-600" />
+      <div className="flex min-h-screen flex-col items-center justify-center gap-4 bg-slate-50">
+        <BrandLogo className="h-16 w-auto opacity-90" />
+        <Loader2 className="h-6 w-6 animate-spin text-emerald-600" />
       </div>
     );
   }
@@ -841,9 +878,7 @@ function AuthScreen() {
       <div className="flex flex-1 items-center justify-center p-4">
         <div className="w-full max-w-md rounded-2xl bg-white p-8 shadow-2xl">
           <div className="mb-6 text-center">
-            <div className="mx-auto mb-3 flex h-12 w-12 items-center justify-center rounded-xl bg-emerald-600 text-white">
-              <Landmark className="h-6 w-6" />
-            </div>
+            <BrandLogo className="mx-auto mb-4 h-20 w-auto" />
             <h1 className="text-xl font-bold text-slate-800">Salaba Treasury &amp; Payments Tracker</h1>
             <p className="mt-1 text-sm text-slate-500">{mode === 'signin' ? 'Sign in to your account' : 'Create a new account'}</p>
           </div>
@@ -1177,9 +1212,7 @@ function Dashboard({
       <header className="sticky top-0 z-30 border-b border-slate-200 bg-white/90 backdrop-blur">
         <div className="flex w-full flex-wrap items-center justify-between gap-3 px-4 py-3 sm:px-6">
           <div className="flex min-w-0 items-center gap-3">
-            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-emerald-600 text-white">
-              <Landmark className="h-5 w-5" />
-            </div>
+            <BrandLogo className="h-9 w-auto shrink-0 sm:h-10" />
             <div className="min-w-0">
               <h1 className="truncate text-sm font-bold leading-tight text-slate-800 sm:text-base">Salaba Treasury &amp; Payments Tracker</h1>
               <p className="flex items-center gap-1.5 truncate text-xs text-slate-500">
@@ -1796,6 +1829,9 @@ function exportPDF(opts: {
   @page { size: A4 landscape; margin: 12mm; }
   * { box-sizing: border-box; }
   body { font-family: "Segoe UI", Tahoma, Arial, sans-serif; color: #0f172a; margin: 0; padding: 16px; font-size: 11px; }
+  .brand { display: flex; align-items: center; gap: 10px; }
+  .brand img { height: 42px; width: auto; }
+  footer .flogo { height: 12px; width: auto; vertical-align: -2px; margin-right: 5px; }
   header { display: flex; justify-content: space-between; align-items: flex-end; border-bottom: 3px solid #059669; padding-bottom: 8px; margin-bottom: 10px; }
   h1 { font-size: 18px; margin: 0; }
   h2 { font-size: 13px; margin: 2px 0 0; color: #475569; font-weight: 600; }
@@ -1828,7 +1864,7 @@ function exportPDF(opts: {
   tr { page-break-inside: avoid; }
   @media print { .card { -webkit-print-color-adjust: exact; print-color-adjust: exact; } body { padding: 0; } th { -webkit-print-color-adjust: exact; print-color-adjust: exact; } tr:nth-child(even) td, .filters, .bank .mono { -webkit-print-color-adjust: exact; print-color-adjust: exact; } }
 </style></head><body>
-<header><div><h1>${htmlEscape(opts.company)}</h1><h2>${htmlEscape(opts.title)}</h2></div>
+<header><div class="brand"><img src="${SALABA_LOGO}" alt="Salaba Energy" /><div><h1>${htmlEscape(opts.company)}</h1><h2>${htmlEscape(opts.title)}</h2></div></div>
 <div class="meta">Salaba Treasury &amp; Payments Tracker<br/>Exported: ${htmlEscape(exported)}<br/>Rows: ${opts.rows.length}</div></header>
 ${(opts.summary ?? [])
   .map(
@@ -1846,7 +1882,7 @@ ${(opts.summary ?? [])
 <div class="filters"><strong>Active filters:</strong> ${opts.filters.length ? opts.filters.map(htmlEscape).join(' · ') : 'None (all rows)'}</div>
 <table><thead><tr>${thead}</tr></thead><tbody>${tbody}</tbody></table>
 <div class="totals">${totals}</div>
-<footer><span>Salaba Treasury &amp; Payments Tracker</span><span>Developed by Ahmed Khalifa</span></footer>
+<footer><span><img class="flogo" src="${SALABA_LOGO}" alt="" />Salaba Treasury &amp; Payments Tracker</span><span>Developed by Ahmed Khalifa</span></footer>
 <script>window.addEventListener('load', function () { setTimeout(function () { window.focus(); window.print(); }, 300); });</script>
 </body></html>`);
   w.document.close();
