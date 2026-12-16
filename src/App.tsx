@@ -1869,6 +1869,48 @@ const countdownText = (dueDate: string, status: PayableStatus): string => {
   return `${d}d left`;
 };
 
+/* Collapsible sections — show/hide state remembered per browser (UI-only) */
+const SECTION_KEY_PREFIX = 'salaba.section.';
+
+function useSectionOpen(key: string, defaultOpen = true): [boolean, () => void] {
+  const [open, setOpen] = useState<boolean>(() => {
+    try {
+      const v = window.localStorage.getItem(SECTION_KEY_PREFIX + key);
+      return v === null ? defaultOpen : v === '1';
+    } catch {
+      return defaultOpen;
+    }
+  });
+  const toggle = useCallback(() => {
+    setOpen((prev) => {
+      const next = !prev;
+      try {
+        window.localStorage.setItem(SECTION_KEY_PREFIX + key, next ? '1' : '0');
+      } catch {
+        /* storage unavailable — keep in-memory state */
+      }
+      return next;
+    });
+  }, [key]);
+  return [open, toggle];
+}
+
+function SectionToggle({ open, onToggle, label }: { open: boolean; onToggle: () => void; label: string }) {
+  return (
+    <button
+      type="button"
+      onClick={onToggle}
+      aria-expanded={open}
+      title={open ? `Hide ${label}` : `Show ${label}`}
+      className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-600 transition hover:bg-slate-50 hover:text-slate-800"
+    >
+      {open ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
+      {open ? 'Hide' : 'Show'}
+      <ChevronDown className={`h-3.5 w-3.5 transition-transform duration-200 ${open ? 'rotate-180' : ''}`} />
+    </button>
+  );
+}
+
 /* Payments table view mode (Executive / Detailed) — UI preference only, persisted per browser */
 type PaymentsViewMode = 'executive' | 'detailed';
 const PAYMENTS_VIEW_KEY = 'salaba.payments.viewMode';
@@ -2942,47 +2984,55 @@ function ObligationsLadder({
   activeKey: string | null;
   onSelect: (b: ObligationBucket | null) => void;
 }) {
+  const [ladderOpen, toggleLadderOpen] = useSectionOpen('obligationsLadder');
   const total = buckets.reduce((s, b) => s + b.amount, 0);
   const count = buckets.reduce((s, b) => s + b.count, 0);
   return (
     <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm sm:p-5">
-      <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+      <div className={`flex flex-wrap items-center justify-between gap-2 ${ladderOpen ? 'mb-3' : ''}`}>
         <h2 className="flex items-center gap-2 text-sm font-bold text-slate-700">
           <Layers className="h-4 w-4 text-emerald-600" /> Unified Obligations Maturity Ladder
         </h2>
-        <p className="text-xs text-slate-500">
-          {count} unpaid obligation{count === 1 ? '' : 's'} · {fmtMoney(total, 'SAR')} (operational + bank, SAR equiv.)
-        </p>
-      </div>
-      {total > 0 && (
-        <div className="mb-3 flex h-3 w-full overflow-hidden rounded-full bg-slate-100">
-          {buckets.map((b) => (b.amount > 0 ? <div key={b.key} className={`h-full ${b.dot}`} style={{ width: `${(b.amount / total) * 100}%` }} /> : null))}
+        <div className="flex flex-wrap items-center gap-2">
+          <p className="text-xs text-slate-500">
+            {count} unpaid obligation{count === 1 ? '' : 's'} · {fmtMoney(total, 'SAR')} (operational + bank, SAR equiv.)
+          </p>
+          <SectionToggle open={ladderOpen} onToggle={toggleLadderOpen} label="Unified Obligations Maturity Ladder" />
         </div>
-      )}
-      <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
-        {buckets.map((b) => {
-          const active = activeKey === b.key;
-          return (
-            <button
-              key={b.key}
-              type="button"
-              onClick={() => onSelect(active ? null : b)}
-              className={`rounded-xl border p-3 text-left transition hover:shadow-md ${b.box} ${active ? b.activeBox : ''}`}
-              title={active ? 'Click to clear this filter' : 'Click to filter the table to these due dates'}
-            >
-              <p className={`flex items-center gap-1.5 text-xs font-bold uppercase tracking-wide ${b.text}`}>
-                <span className={`h-2 w-2 shrink-0 rounded-full ${b.dot}`} /> {b.label}
-              </p>
-              <p className="mt-1 break-words text-base font-bold text-slate-800 sm:text-lg">{fmtMoney(b.amount, 'SAR')}</p>
-              <p className="text-xs text-slate-600">
-                {b.count} item{b.count === 1 ? '' : 's'} · {total > 0 ? ((b.amount / total) * 100).toFixed(0) : 0}%
-                {b.overdue > 0 && <span className="font-semibold text-red-600"> · {b.overdue} overdue</span>}
-              </p>
-              <p className="mt-0.5 text-[11px] text-slate-500">{active ? 'Filtering table · click to clear' : b.hint}</p>
-            </button>
-          );
-        })}
       </div>
+      {ladderOpen && (
+        <>
+          {total > 0 && (
+            <div className="mb-3 flex h-3 w-full overflow-hidden rounded-full bg-slate-100">
+              {buckets.map((b) => (b.amount > 0 ? <div key={b.key} className={`h-full ${b.dot}`} style={{ width: `${(b.amount / total) * 100}%` }} /> : null))}
+            </div>
+          )}
+          <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+            {buckets.map((b) => {
+              const active = activeKey === b.key;
+              return (
+                <button
+                  key={b.key}
+                  type="button"
+                  onClick={() => onSelect(active ? null : b)}
+                  className={`rounded-xl border p-3 text-left transition hover:shadow-md ${b.box} ${active ? b.activeBox : ''}`}
+                  title={active ? 'Click to clear this filter' : 'Click to filter the table to these due dates'}
+                >
+                  <p className={`flex items-center gap-1.5 text-xs font-bold uppercase tracking-wide ${b.text}`}>
+                    <span className={`h-2 w-2 shrink-0 rounded-full ${b.dot}`} /> {b.label}
+                  </p>
+                  <p className="mt-1 break-words text-base font-bold text-slate-800 sm:text-lg">{fmtMoney(b.amount, 'SAR')}</p>
+                  <p className="text-xs text-slate-600">
+                    {b.count} item{b.count === 1 ? '' : 's'} · {total > 0 ? ((b.amount / total) * 100).toFixed(0) : 0}%
+                    {b.overdue > 0 && <span className="font-semibold text-red-600"> · {b.overdue} overdue</span>}
+                  </p>
+                  <p className="mt-0.5 text-[11px] text-slate-500">{active ? 'Filtering table · click to clear' : b.hint}</p>
+                </button>
+              );
+            })}
+          </div>
+        </>
+      )}
     </div>
   );
 }
@@ -3027,60 +3077,68 @@ function CategoryConcentrationStrip({
     return { cats: list, total: sum, risks: riskList };
   }, [payables, categoryName, partyName]);
 
+  const [catOpen, toggleCatOpen] = useSectionOpen('obligationsByCategory');
   if (total <= 0) return null;
   return (
     <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm sm:p-5">
-      <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+      <div className={`flex flex-wrap items-center justify-between gap-2 ${catOpen ? 'mb-3' : ''}`}>
         <h2 className="flex items-center gap-2 text-sm font-bold text-slate-700">
           <PieChart className="h-4 w-4 text-emerald-600" /> Obligations by Category
         </h2>
-        <div className="flex flex-wrap gap-2">
-          {risks.length === 0 ? (
-            <span className="inline-flex items-center gap-1 rounded-full bg-emerald-50 px-2.5 py-1 text-xs font-semibold text-emerald-700">
-              <CheckCircle2 className="h-3.5 w-3.5" /> No payee/bank above 35%
-            </span>
-          ) : (
-            risks.map((r) => (
-              <span
-                key={r.name}
-                className="inline-flex items-center gap-1 rounded-full bg-red-100 px-2.5 py-1 text-xs font-semibold text-red-700 ring-1 ring-inset ring-red-600/20"
-                title={`${fmtMoney(r.v, 'SAR')} of ${fmtMoney(total, 'SAR')} unpaid obligations`}
-              >
-                <AlertTriangle className="h-3.5 w-3.5" /> Concentration Risk: {r.name} {r.share.toFixed(0)}%
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="flex flex-wrap gap-2">
+            {risks.length === 0 ? (
+              <span className="inline-flex items-center gap-1 rounded-full bg-emerald-50 px-2.5 py-1 text-xs font-semibold text-emerald-700">
+                <CheckCircle2 className="h-3.5 w-3.5" /> No payee/bank above 35%
               </span>
-            ))
-          )}
+            ) : (
+              risks.map((r) => (
+                <span
+                  key={r.name}
+                  className="inline-flex items-center gap-1 rounded-full bg-red-100 px-2.5 py-1 text-xs font-semibold text-red-700 ring-1 ring-inset ring-red-600/20"
+                  title={`${fmtMoney(r.v, 'SAR')} of ${fmtMoney(total, 'SAR')} unpaid obligations`}
+                >
+                  <AlertTriangle className="h-3.5 w-3.5" /> Concentration Risk: {r.name} {r.share.toFixed(0)}%
+                </span>
+              ))
+            )}
+          </div>
+          <SectionToggle open={catOpen} onToggle={toggleCatOpen} label="Obligations by Category" />
         </div>
       </div>
-      <div className="mb-3 flex h-2.5 w-full overflow-hidden rounded-full bg-slate-100">
-        {cats.map((c, i) => (
-          <div key={c.name} className={`h-full ${CAT_COLORS[i % CAT_COLORS.length]}`} style={{ width: `${(c.v / total) * 100}%` }} title={c.name} />
-        ))}
-      </div>
-      <div className="-mx-1 flex gap-2 overflow-x-auto px-1 pb-1 [scrollbar-width:thin]">
-        {cats.map((c, i) => {
-          const active = activeCategory === c.name;
-          return (
-            <button
-              key={c.name}
-              type="button"
-              disabled={c.other}
-              onClick={() => onCategory(active ? null : c.name)}
-              className={`min-w-[150px] shrink-0 rounded-xl border px-3 py-2 text-left transition ${
-                active ? 'border-indigo-300 bg-indigo-50 ring-2 ring-indigo-300' : 'border-slate-200 bg-slate-50 hover:bg-white'
-              } disabled:cursor-default`}
-              title={c.other ? undefined : active ? 'Click to clear category filter' : 'Click to filter the table to this category'}
-            >
-              <p className="flex items-center gap-1.5 truncate text-xs font-semibold text-slate-600">
-                <span className={`h-2 w-2 shrink-0 rounded-full ${CAT_COLORS[i % CAT_COLORS.length]}`} />
-                <span className="truncate">{c.name}</span>
-              </p>
-              <p className="text-sm font-bold text-slate-800">{fmtMoney(c.v, 'SAR')}</p>
-              <p className="text-xs text-slate-500">{((c.v / total) * 100).toFixed(1)}% of unpaid</p>
-            </button>
-          );
-        })}
-      </div>
+      {catOpen && (
+        <>
+          <div className="mb-3 flex h-2.5 w-full overflow-hidden rounded-full bg-slate-100">
+            {cats.map((c, i) => (
+              <div key={c.name} className={`h-full ${CAT_COLORS[i % CAT_COLORS.length]}`} style={{ width: `${(c.v / total) * 100}%` }} title={c.name} />
+            ))}
+          </div>
+          <div className="-mx-1 flex gap-2 overflow-x-auto px-1 pb-1 [scrollbar-width:thin]">
+            {cats.map((c, i) => {
+              const active = activeCategory === c.name;
+              return (
+                <button
+                  key={c.name}
+                  type="button"
+                  disabled={c.other}
+                  onClick={() => onCategory(active ? null : c.name)}
+                  className={`min-w-[150px] shrink-0 rounded-xl border px-3 py-2 text-left transition ${
+                    active ? 'border-indigo-300 bg-indigo-50 ring-2 ring-indigo-300' : 'border-slate-200 bg-slate-50 hover:bg-white'
+                  } disabled:cursor-default`}
+                  title={c.other ? undefined : active ? 'Click to clear category filter' : 'Click to filter the table to this category'}
+                >
+                  <p className="flex items-center gap-1.5 truncate text-xs font-semibold text-slate-600">
+                    <span className={`h-2 w-2 shrink-0 rounded-full ${CAT_COLORS[i % CAT_COLORS.length]}`} />
+                    <span className="truncate">{c.name}</span>
+                  </p>
+                  <p className="text-sm font-bold text-slate-800">{fmtMoney(c.v, 'SAR')}</p>
+                  <p className="text-xs text-slate-500">{((c.v / total) * 100).toFixed(1)}% of unpaid</p>
+                </button>
+              );
+            })}
+          </div>
+        </>
+      )}
     </div>
   );
 }
@@ -3511,6 +3569,7 @@ function PayablesTab({
   const [search, setSearch] = useState('');
   const [hidePaid, setHidePaid] = useState(true);
   const [viewMode, setViewMode] = usePaymentsViewMode();
+  const [newPayableOpen, toggleNewPayableOpen] = useSectionOpen('newPayable');
   const [expandedIds, setExpandedIds] = useState<Set<string>>(() => new Set());
   const toggleExpanded = (id: string) =>
     setExpandedIds((prev) => {
@@ -3876,94 +3935,101 @@ function PayablesTab({
     <div className="space-y-6">
       {canWrite && (
         <form onSubmit={submit} className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm sm:p-5">
-          <h2 className="mb-4 flex items-center gap-2 text-sm font-bold text-slate-700">
-            <Plus className="h-4 w-4 text-emerald-600" /> New Payable
-          </h2>
-          <div className="grid grid-cols-1 gap-4 md:grid-cols-2 lg:grid-cols-4">
-            <div>
-              <label className={labelCls}>Payee</label>
-              <PayeeCombobox
-                payees={payees}
-                value={payeeId}
-                onChange={setPayeeId}
-                usedPayeeIds={usedPayeeIds}
-                onAdd={addPayee}
-                onDelete={deletePayee}
-              />
-            </div>
-            <div>
-              <label className={labelCls}>Category</label>
-              <div className="flex gap-2">
-                <select className={inputCls} value={categoryId} onChange={(e) => setCategoryId(e.target.value)}>
-                  <option value="">— None —</option>
-                  {categories.map((c) => (
-                    <option key={c.id} value={c.id}>
-                      {c.name}
-                    </option>
-                  ))}
-                </select>
-                <button type="button" className={`${btnSecondary} px-3`} onClick={() => setShowCategories(true)} title="Manage categories">
-                  <Tags className="h-4 w-4" />
-                </button>
-              </div>
-            </div>
-            <div>
-              <label className={labelCls}>Due Date</label>
-              <input type="date" className={inputCls} value={dueDate} onChange={(e) => setDueDate(e.target.value)} required />
-            </div>
-            <div>
-              <label className={labelCls}>Amount</label>
-              <div className="flex gap-2">
-                <input
-                  type="number"
-                  min="0"
-                  step="0.01"
-                  className={inputCls}
-                  value={amount}
-                  onChange={(e) => setAmount(e.target.value)}
-                  placeholder="0.00"
-                  required
-                />
-                <select className={`${inputCls} w-24 shrink-0`} value={currency} onChange={(e) => setCurrency(e.target.value as Currency)}>
-                  {CURRENCIES.map((c) => (
-                    <option key={c} value={c}>
-                      {c}
-                    </option>
-                  ))}
-                </select>
-              </div>
-            </div>
-            <div className="md:col-span-2">
-              <label className={labelCls}>Description / Statement</label>
-              <input className={inputCls} value={description} onChange={(e) => setDescription(e.target.value)} placeholder="e.g. Office rent — January" />
-            </div>
-            <div className="flex items-end gap-3">
-              <label className="flex h-[38px] cursor-pointer items-center gap-2 text-sm font-medium text-slate-700">
-                <input
-                  type="checkbox"
-                  className="h-4 w-4 accent-emerald-600"
-                  checked={isRecurring}
-                  onChange={(e) => setIsRecurring(e.target.checked)}
-                />
-                Recurring
-              </label>
-              {isRecurring && (
-                <select className={inputCls} value={recurInterval} onChange={(e) => setRecurInterval(e.target.value as RecurringInterval)}>
-                  {INTERVALS.map((i) => (
-                    <option key={i} value={i}>
-                      {i}
-                    </option>
-                  ))}
-                </select>
-              )}
-            </div>
-            <div className="flex items-end">
-              <button type="submit" className={`${btnPrimary} w-full`} disabled={saving}>
-                {saving ? <Loader2 className="h-4 w-4 animate-spin" /> : <Plus className="h-4 w-4" />}
-                Add Payable
-              </button>
-            </div>
+          <div className={`flex items-center justify-between gap-2 ${newPayableOpen ? 'mb-4' : ''}`}>
+            <h2 className="flex items-center gap-2 text-sm font-bold text-slate-700">
+              <Plus className="h-4 w-4 text-emerald-600" /> New Payable
+            </h2>
+            <SectionToggle open={newPayableOpen} onToggle={toggleNewPayableOpen} label="New Payable" />
           </div>
+          {newPayableOpen && (
+            <>
+              <div className="grid grid-cols-1 gap-4 md:grid-cols-2 lg:grid-cols-4">
+                <div>
+                  <label className={labelCls}>Payee</label>
+                  <PayeeCombobox
+                    payees={payees}
+                    value={payeeId}
+                    onChange={setPayeeId}
+                    usedPayeeIds={usedPayeeIds}
+                    onAdd={addPayee}
+                    onDelete={deletePayee}
+                  />
+                </div>
+                <div>
+                  <label className={labelCls}>Category</label>
+                  <div className="flex gap-2">
+                    <select className={inputCls} value={categoryId} onChange={(e) => setCategoryId(e.target.value)}>
+                      <option value="">— None —</option>
+                      {categories.map((c) => (
+                        <option key={c.id} value={c.id}>
+                          {c.name}
+                        </option>
+                      ))}
+                    </select>
+                    <button type="button" className={`${btnSecondary} px-3`} onClick={() => setShowCategories(true)} title="Manage categories">
+                      <Tags className="h-4 w-4" />
+                    </button>
+                  </div>
+                </div>
+                <div>
+                  <label className={labelCls}>Due Date</label>
+                  <input type="date" className={inputCls} value={dueDate} onChange={(e) => setDueDate(e.target.value)} required />
+                </div>
+                <div>
+                  <label className={labelCls}>Amount</label>
+                  <div className="flex gap-2">
+                    <input
+                      type="number"
+                      min="0"
+                      step="0.01"
+                      className={inputCls}
+                      value={amount}
+                      onChange={(e) => setAmount(e.target.value)}
+                      placeholder="0.00"
+                      required
+                    />
+                    <select className={`${inputCls} w-24 shrink-0`} value={currency} onChange={(e) => setCurrency(e.target.value as Currency)}>
+                      {CURRENCIES.map((c) => (
+                        <option key={c} value={c}>
+                          {c}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                </div>
+                <div className="md:col-span-2">
+                  <label className={labelCls}>Description / Statement</label>
+                  <input className={inputCls} value={description} onChange={(e) => setDescription(e.target.value)} placeholder="e.g. Office rent — January" />
+                </div>
+                <div className="flex items-end gap-3">
+                  <label className="flex h-[38px] cursor-pointer items-center gap-2 text-sm font-medium text-slate-700">
+                    <input
+                      type="checkbox"
+                      className="h-4 w-4 accent-emerald-600"
+                      checked={isRecurring}
+                      onChange={(e) => setIsRecurring(e.target.checked)}
+                    />
+                    Recurring
+                  </label>
+                  {isRecurring && (
+                    <select className={inputCls} value={recurInterval} onChange={(e) => setRecurInterval(e.target.value as RecurringInterval)}>
+                      {INTERVALS.map((i) => (
+                        <option key={i} value={i}>
+                          {i}
+                        </option>
+                      ))}
+                    </select>
+                  )}
+                </div>
+                <div className="flex items-end">
+                  <button type="submit" className={`${btnPrimary} w-full`} disabled={saving}>
+                    {saving ? <Loader2 className="h-4 w-4 animate-spin" /> : <Plus className="h-4 w-4" />}
+                    Add Payable
+                  </button>
+                </div>
+              </div>
+            </>
+          )}
         </form>
       )}
 
@@ -4982,49 +5048,57 @@ function MaturityLadder({ drawdowns, facilityById }: { drawdowns: Drawdown[]; fa
     }
     return defs;
   }, [drawdowns, facilityById]);
+  const [ladderOpen, toggleLadderOpen] = useSectionOpen('debtMaturityLadder');
   const total = buckets.reduce((s, b) => s + b.amount, 0);
   const count = buckets.reduce((s, b) => s + b.count, 0);
 
   return (
     <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm sm:p-5">
-      <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+      <div className={`flex flex-wrap items-center justify-between gap-2 ${ladderOpen ? 'mb-3' : ''}`}>
         <h2 className="flex items-center gap-2 text-sm font-bold text-slate-700">
           <Layers className="h-4 w-4 text-emerald-600" /> Debt Maturity Ladder
         </h2>
-        <p className="text-xs text-slate-500">
-          {count} active drawdown{count === 1 ? '' : 's'} · {fmtMoney(total, 'SAR')} outstanding (SAR equiv.)
-        </p>
+        <div className="flex flex-wrap items-center gap-2">
+          <p className="text-xs text-slate-500">
+            {count} active drawdown{count === 1 ? '' : 's'} · {fmtMoney(total, 'SAR')} outstanding (SAR equiv.)
+          </p>
+          <SectionToggle open={ladderOpen} onToggle={toggleLadderOpen} label="Debt Maturity Ladder" />
+        </div>
       </div>
-      {count === 0 ? (
-        <p className="rounded-lg bg-slate-50 px-3 py-6 text-center text-sm text-slate-400">No active bank drawdowns.</p>
-      ) : (
+      {ladderOpen && (
         <>
-          <div className="mb-3 flex h-3 w-full overflow-hidden rounded-full bg-slate-100">
-            {buckets.map((b) =>
-              b.amount > 0 ? (
-                <div
-                  key={b.key}
-                  className={`h-full ${b.cls}`}
-                  style={{ width: `${(b.amount / total) * 100}%` }}
-                  title={`${b.label}: ${fmtMoney(b.amount, 'SAR')}`}
-                />
-              ) : null,
-            )}
-          </div>
-          <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
-            {buckets.map((b) => (
-              <div key={b.key} className={`rounded-xl border p-3 ${b.box}`}>
-                <p className={`flex items-center gap-1.5 text-xs font-bold uppercase tracking-wide ${b.text}`}>
-                  <span className={`h-2 w-2 rounded-full ${b.cls}`} /> {b.label}
-                </p>
-                <p className="mt-1 break-words text-base font-bold text-slate-800 sm:text-lg">{fmtMoney(b.amount, 'SAR')}</p>
-                <p className="text-xs text-slate-600">
-                  {b.count} drawdown{b.count === 1 ? '' : 's'} · {total > 0 ? ((b.amount / total) * 100).toFixed(0) : 0}%
-                  {b.overdue > 0 && <span className="font-semibold text-red-600"> · {b.overdue} overdue</span>}
-                </p>
+          {count === 0 ? (
+            <p className="rounded-lg bg-slate-50 px-3 py-6 text-center text-sm text-slate-400">No active bank drawdowns.</p>
+          ) : (
+            <>
+              <div className="mb-3 flex h-3 w-full overflow-hidden rounded-full bg-slate-100">
+                {buckets.map((b) =>
+                  b.amount > 0 ? (
+                    <div
+                      key={b.key}
+                      className={`h-full ${b.cls}`}
+                      style={{ width: `${(b.amount / total) * 100}%` }}
+                      title={`${b.label}: ${fmtMoney(b.amount, 'SAR')}`}
+                    />
+                  ) : null,
+                )}
               </div>
-            ))}
-          </div>
+              <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+                {buckets.map((b) => (
+                  <div key={b.key} className={`rounded-xl border p-3 ${b.box}`}>
+                    <p className={`flex items-center gap-1.5 text-xs font-bold uppercase tracking-wide ${b.text}`}>
+                      <span className={`h-2 w-2 rounded-full ${b.cls}`} /> {b.label}
+                    </p>
+                    <p className="mt-1 break-words text-base font-bold text-slate-800 sm:text-lg">{fmtMoney(b.amount, 'SAR')}</p>
+                    <p className="text-xs text-slate-600">
+                      {b.count} drawdown{b.count === 1 ? '' : 's'} · {total > 0 ? ((b.amount / total) * 100).toFixed(0) : 0}%
+                      {b.overdue > 0 && <span className="font-semibold text-red-600"> · {b.overdue} overdue</span>}
+                    </p>
+                  </div>
+                ))}
+              </div>
+            </>
+          )}
         </>
       )}
     </div>
@@ -5073,97 +5147,105 @@ function CostAdvisor({
   }, [facilities, drawdowns, utilizedByFacility, amt, d, fallbackRate]);
 
   const ready = amt > 0 && d > 0;
+  const [advisorOpen, toggleAdvisorOpen] = useSectionOpen('costAdvisor');
   const best = result.ranked[0];
   const worst = result.ranked[result.ranked.length - 1];
 
   return (
     <div className="rounded-2xl border border-indigo-200 bg-gradient-to-br from-indigo-50 via-white to-white p-4 shadow-sm sm:p-5">
-      <h2 className="mb-1 flex items-center gap-2 text-sm font-bold text-slate-700">
-        <Scale className="h-4 w-4 text-indigo-600" /> Smart Drawdown Cost Advisor
-      </h2>
-      <p className="mb-4 text-xs text-slate-500">
-        Estimated cost = Amount × Rate ÷ 100 × Days ÷ 360 + Amount × Admin Fee %. Rate = each lender&apos;s principal-weighted historical average.
-      </p>
-      <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-        <div>
-          <label className={labelCls}>Borrowing Amount (SAR)</label>
-          <input type="number" min="0" step="0.01" inputMode="decimal" className={inputCls} value={amount} onChange={(e) => setAmount(e.target.value)} placeholder="e.g. 1,000,000" />
-        </div>
-        <div>
-          <label className={labelCls}>Duration (Days)</label>
-          <input type="number" min="1" step="1" inputMode="numeric" className={inputCls} value={days} onChange={(e) => setDays(e.target.value)} />
-        </div>
-        <div>
-          <label className={labelCls}>Assumed Rate % (no history)</label>
-          <input type="number" min="0" step="0.0001" inputMode="decimal" className={inputCls} value={fallbackRate} onChange={(e) => setFallbackRate(e.target.value)} placeholder="Optional" />
-        </div>
+      <div className={`flex items-center justify-between gap-2 ${advisorOpen ? 'mb-1' : ''}`}>
+        <h2 className="flex items-center gap-2 text-sm font-bold text-slate-700">
+          <Scale className="h-4 w-4 text-indigo-600" /> Smart Drawdown Cost Advisor
+        </h2>
+        <SectionToggle open={advisorOpen} onToggle={toggleAdvisorOpen} label="Smart Drawdown Cost Advisor" />
       </div>
-
-      {!ready ? (
-        <p className="mt-4 rounded-lg bg-white/70 px-3 py-4 text-center text-sm text-slate-400">Enter an amount and duration to compare lenders.</p>
-      ) : (
-        <div className="mt-4 space-y-2">
-          {result.ranked.length === 0 && result.unrated.length === 0 && (
-            <p className="rounded-lg bg-red-50 px-3 py-3 text-sm text-red-700">No facility has enough available balance for {fmtMoney(amt, 'SAR')}.</p>
-          )}
-          {result.ranked.map((r, i) => {
-            const isBest = i === 0;
-            const extra = best && r.cost !== null && best.cost !== null ? r.cost - best.cost : 0;
-            return (
-              <div
-                key={r.f.id}
-                className={`flex flex-col gap-2 rounded-xl border p-3 sm:flex-row sm:items-center sm:justify-between ${
-                  isBest ? 'border-emerald-300 bg-emerald-50' : 'border-slate-200 bg-white'
-                }`}
-              >
-                <div className="min-w-0">
-                  <p className="flex flex-wrap items-center gap-2 text-sm font-semibold text-slate-800">
-                    <span className="flex h-5 w-5 items-center justify-center rounded-full bg-slate-800 text-[11px] text-white">{i + 1}</span>
-                    {r.f.lender_name}
-                    {isBest && (
-                      <span className="rounded-full bg-emerald-600 px-2 py-0.5 text-[11px] font-bold text-white">Lowest Cost · Recommended</span>
-                    )}
-                    {!isBest && i === result.ranked.length - 1 && result.ranked.length > 1 && (
-                      <span className="rounded-full bg-red-100 px-2 py-0.5 text-[11px] font-bold text-red-700">Highest Cost</span>
-                    )}
-                  </p>
-                  <p className="mt-0.5 text-xs text-slate-500">
-                    Rate {(r.rate as number).toFixed(2)}% ({r.rateSource}) · Admin fee {r.f.admin_fee_rate.toFixed(2)}% · Available{' '}
-                    {fmtMoney(r.availableSAR, 'SAR')}
-                  </p>
-                </div>
-                <div className="shrink-0 text-left sm:text-right">
-                  <p className="text-base font-bold text-slate-800">{fmtMoney(r.cost as number, 'SAR')}</p>
-                  <p className="text-xs text-slate-500">
-                    Profit {fmtMoney(r.profit as number)} + Fee {fmtMoney(r.fee)}
-                  </p>
-                  {isBest && worst && worst !== best && worst.cost !== null && best.cost !== null ? (
-                    <p className="text-xs font-semibold text-emerald-700">Saves {fmtMoney(worst.cost - best.cost, 'SAR')} vs highest</p>
-                  ) : !isBest ? (
-                    <p className="text-xs font-semibold text-red-600">+{fmtMoney(extra, 'SAR')} vs recommended</p>
-                  ) : null}
-                </div>
-              </div>
-            );
-          })}
-          {result.unrated.map((r) => (
-            <div key={r.f.id} className="flex flex-col gap-1 rounded-xl border border-dashed border-slate-300 bg-white p-3 text-sm sm:flex-row sm:items-center sm:justify-between">
-              <span className="font-semibold text-slate-700">{r.f.lender_name}</span>
-              <span className="text-xs text-slate-500">
-                No rate history — enter an assumed rate to rank it · Admin fee {r.f.admin_fee_rate.toFixed(2)}% ({fmtMoney(r.fee, 'SAR')})
-              </span>
+      {advisorOpen && (
+        <>
+          <p className="mb-4 text-xs text-slate-500">
+            Estimated cost = Amount × Rate ÷ 100 × Days ÷ 360 + Amount × Admin Fee %. Rate = each lender&apos;s principal-weighted historical average.
+          </p>
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+            <div>
+              <label className={labelCls}>Borrowing Amount (SAR)</label>
+              <input type="number" min="0" step="0.01" inputMode="decimal" className={inputCls} value={amount} onChange={(e) => setAmount(e.target.value)} placeholder="e.g. 1,000,000" />
             </div>
-          ))}
-          {result.ineligible.length > 0 && (
-            <p className="pt-1 text-xs text-slate-400">
-              Insufficient balance:{' '}
-              {result.ineligible
-                .map((r) => (r.f.is_frozen ? `${r.f.lender_name} (Frozen)` : `${r.f.lender_name} (${fmtMoney(r.availableSAR, 'SAR')} available)`))
-                .join(' · ')}
-            </p>
+            <div>
+              <label className={labelCls}>Duration (Days)</label>
+              <input type="number" min="1" step="1" inputMode="numeric" className={inputCls} value={days} onChange={(e) => setDays(e.target.value)} />
+            </div>
+            <div>
+              <label className={labelCls}>Assumed Rate % (no history)</label>
+              <input type="number" min="0" step="0.0001" inputMode="decimal" className={inputCls} value={fallbackRate} onChange={(e) => setFallbackRate(e.target.value)} placeholder="Optional" />
+            </div>
+          </div>
+
+          {!ready ? (
+            <p className="mt-4 rounded-lg bg-white/70 px-3 py-4 text-center text-sm text-slate-400">Enter an amount and duration to compare lenders.</p>
+          ) : (
+            <div className="mt-4 space-y-2">
+              {result.ranked.length === 0 && result.unrated.length === 0 && (
+                <p className="rounded-lg bg-red-50 px-3 py-3 text-sm text-red-700">No facility has enough available balance for {fmtMoney(amt, 'SAR')}.</p>
+              )}
+              {result.ranked.map((r, i) => {
+                const isBest = i === 0;
+                const extra = best && r.cost !== null && best.cost !== null ? r.cost - best.cost : 0;
+                return (
+                  <div
+                    key={r.f.id}
+                    className={`flex flex-col gap-2 rounded-xl border p-3 sm:flex-row sm:items-center sm:justify-between ${
+                      isBest ? 'border-emerald-300 bg-emerald-50' : 'border-slate-200 bg-white'
+                    }`}
+                  >
+                    <div className="min-w-0">
+                      <p className="flex flex-wrap items-center gap-2 text-sm font-semibold text-slate-800">
+                        <span className="flex h-5 w-5 items-center justify-center rounded-full bg-slate-800 text-[11px] text-white">{i + 1}</span>
+                        {r.f.lender_name}
+                        {isBest && (
+                          <span className="rounded-full bg-emerald-600 px-2 py-0.5 text-[11px] font-bold text-white">Lowest Cost · Recommended</span>
+                        )}
+                        {!isBest && i === result.ranked.length - 1 && result.ranked.length > 1 && (
+                          <span className="rounded-full bg-red-100 px-2 py-0.5 text-[11px] font-bold text-red-700">Highest Cost</span>
+                        )}
+                      </p>
+                      <p className="mt-0.5 text-xs text-slate-500">
+                        Rate {(r.rate as number).toFixed(2)}% ({r.rateSource}) · Admin fee {r.f.admin_fee_rate.toFixed(2)}% · Available{' '}
+                        {fmtMoney(r.availableSAR, 'SAR')}
+                      </p>
+                    </div>
+                    <div className="shrink-0 text-left sm:text-right">
+                      <p className="text-base font-bold text-slate-800">{fmtMoney(r.cost as number, 'SAR')}</p>
+                      <p className="text-xs text-slate-500">
+                        Profit {fmtMoney(r.profit as number)} + Fee {fmtMoney(r.fee)}
+                      </p>
+                      {isBest && worst && worst !== best && worst.cost !== null && best.cost !== null ? (
+                        <p className="text-xs font-semibold text-emerald-700">Saves {fmtMoney(worst.cost - best.cost, 'SAR')} vs highest</p>
+                      ) : !isBest ? (
+                        <p className="text-xs font-semibold text-red-600">+{fmtMoney(extra, 'SAR')} vs recommended</p>
+                      ) : null}
+                    </div>
+                  </div>
+                );
+              })}
+              {result.unrated.map((r) => (
+                <div key={r.f.id} className="flex flex-col gap-1 rounded-xl border border-dashed border-slate-300 bg-white p-3 text-sm sm:flex-row sm:items-center sm:justify-between">
+                  <span className="font-semibold text-slate-700">{r.f.lender_name}</span>
+                  <span className="text-xs text-slate-500">
+                    No rate history — enter an assumed rate to rank it · Admin fee {r.f.admin_fee_rate.toFixed(2)}% ({fmtMoney(r.fee, 'SAR')})
+                  </span>
+                </div>
+              ))}
+              {result.ineligible.length > 0 && (
+                <p className="pt-1 text-xs text-slate-400">
+                  Insufficient balance:{' '}
+                  {result.ineligible
+                    .map((r) => (r.f.is_frozen ? `${r.f.lender_name} (Frozen)` : `${r.f.lender_name} (${fmtMoney(r.availableSAR, 'SAR')} available)`))
+                    .join(' · ')}
+                </p>
+              )}
+              <p className="pt-1 text-[11px] text-slate-400">Amounts in SAR equivalent. Estimates only; confirm pricing with each bank.</p>
+            </div>
           )}
-          <p className="pt-1 text-[11px] text-slate-400">Amounts in SAR equivalent. Estimates only; confirm pricing with each bank.</p>
-        </div>
+        </>
       )}
     </div>
   );
@@ -5201,6 +5283,8 @@ function FacilitiesTab({
   const ddFilters = useColumnFilters();
   const [facSearch, setFacSearch] = useState('');
   const [ddSearch, setDdSearch] = useState('');
+  const [lenderOpen, toggleLenderOpen] = useSectionOpen('lenderSummary');
+  const [ddFormOpen, toggleDdFormOpen] = useSectionOpen('newDrawdown');
   const lenderFilter = ddFilters.state.lender;
   const selectedFacility =
     lenderFilter && lenderFilter.kind === 'set' && lenderFilter.values.length === 1
@@ -5692,7 +5776,7 @@ function FacilitiesTab({
     <div className="space-y-6">
       {/* Lender summary */}
       <div className="rounded-2xl border border-slate-200 bg-white shadow-sm">
-        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 px-4 py-3 sm:px-5">
+        <div className={`flex flex-wrap items-center justify-between gap-3 px-4 py-3 sm:px-5 ${lenderOpen ? 'border-b border-slate-200' : ''}`}>
           <h2 className="flex items-center gap-2 text-sm font-bold text-slate-700">
             <Landmark className="h-4 w-4 text-emerald-600" /> Lender Summary
             <span
@@ -5715,189 +5799,194 @@ function FacilitiesTab({
                 <Plus className="h-4 w-4" /> Add Facility
               </button>
             )}
+            <SectionToggle open={lenderOpen} onToggle={toggleLenderOpen} label="Lender Summary" />
           </div>
         </div>
-        <TableSearchBar value={facSearch} onChange={setFacSearch} placeholder="Search lender, limit, amount, status…" shown={visibleFacilities.length} total={facilities.length} />
-        <FilterChipsBar
-          cols={facCols}
-          filters={facFilters}
-          extras={searchChipFor(facSearch, () => setFacSearch(''))}
-          onClearAll={() => {
-            facFilters.clearAll();
-            setFacSearch('');
-          }}
-        />
-        <MobileFilterBar cols={facCols} rows={searchedFacilities} filters={facFilters} />
-        <div className="hidden overflow-x-auto md:block">
-          <table className="min-w-full divide-y divide-slate-200 text-sm">
-            <thead className="bg-slate-50 text-left text-xs font-semibold uppercase tracking-wide text-slate-500">
-              <tr>
-                <FilterTh label="Lender" col={fc.lender} rows={searchedFacilities} filters={facFilters} />
-                <FilterTh label="Currency" col={fc.currency} rows={searchedFacilities} filters={facFilters} />
-                <FilterTh label="General Limit" col={fc.limit} rows={searchedFacilities} filters={facFilters} align="right" />
-                <th className="px-4 py-3 text-right">Active Utilized</th>
-                <FilterTh label="Available Balance" col={fc.available} rows={searchedFacilities} filters={facFilters} align="right" />
-                <th className="px-4 py-3 text-right">Outstanding Repayments</th>
-                <th className="px-4 py-3 text-right">Admin Fee %</th>
-                <th className="px-4 py-3 text-right">Total Profit Margin</th>
-                {canWrite && <th className="px-4 py-3" />}
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-slate-100">
+        {lenderOpen && (
+          <>
+            <TableSearchBar value={facSearch} onChange={setFacSearch} placeholder="Search lender, limit, amount, status…" shown={visibleFacilities.length} total={facilities.length} />
+            <FilterChipsBar
+              cols={facCols}
+              filters={facFilters}
+              extras={searchChipFor(facSearch, () => setFacSearch(''))}
+              onClearAll={() => {
+                facFilters.clearAll();
+                setFacSearch('');
+              }}
+            />
+            <MobileFilterBar cols={facCols} rows={searchedFacilities} filters={facFilters} />
+            <div className="hidden overflow-x-auto md:block">
+              <table className="min-w-full divide-y divide-slate-200 text-sm">
+                <thead className="bg-slate-50 text-left text-xs font-semibold uppercase tracking-wide text-slate-500">
+                  <tr>
+                    <FilterTh label="Lender" col={fc.lender} rows={searchedFacilities} filters={facFilters} />
+                    <FilterTh label="Currency" col={fc.currency} rows={searchedFacilities} filters={facFilters} />
+                    <FilterTh label="General Limit" col={fc.limit} rows={searchedFacilities} filters={facFilters} align="right" />
+                    <th className="px-4 py-3 text-right">Active Utilized</th>
+                    <FilterTh label="Available Balance" col={fc.available} rows={searchedFacilities} filters={facFilters} align="right" />
+                    <th className="px-4 py-3 text-right">Outstanding Repayments</th>
+                    <th className="px-4 py-3 text-right">Admin Fee %</th>
+                    <th className="px-4 py-3 text-right">Total Profit Margin</th>
+                    {canWrite && <th className="px-4 py-3" />}
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {visibleFacilities.length === 0 ? (
+                    <EmptyRow colSpan={canWrite ? 9 : 8} text={facilities.length === 0 ? 'No credit facilities yet.' : 'No facilities match the filters.'} />
+                  ) : (
+                    visibleFacilities.map((f) => {
+                      const utilized = utilizedByFacility.get(f.id) ?? 0;
+                      const available = displayAvailable(f, utilized);
+                      const theoretical = f.total_limit - utilized;
+                      const pct = f.total_limit > 0 ? Math.min(100, (utilized / f.total_limit) * 100) : 0;
+                      const barColor = pct >= 90 ? 'bg-red-500' : pct >= 70 ? 'bg-amber-500' : 'bg-emerald-500';
+                      const active = selectedFacility === f.id;
+                      return (
+                        <tr
+                          key={f.id}
+                          onClick={() => setSelectedFacility(active ? null : f.id)}
+                          className={`cursor-pointer transition ${active ? 'bg-emerald-50' : f.is_frozen ? 'bg-sky-50/50 hover:bg-sky-50' : 'hover:bg-slate-50'}`}
+                        >
+                          <td className="min-w-[220px] px-4 py-3">
+                            <div className="flex items-center justify-between gap-2">
+                              <BankBadge name={f.lender_name} logoUrl={logoFor(f)} size="md" />
+                              <span className="text-xs text-slate-500">{pct.toFixed(1)}%</span>
+                            </div>
+                            {f.is_frozen && <FrozenBadge facility={f} />}
+                            <div className="mt-1.5 h-2 w-full overflow-hidden rounded-full bg-slate-200">
+                              <div className={`h-full rounded-full ${barColor}`} style={{ width: `${pct}%` }} />
+                            </div>
+                          </td>
+                          <td className="px-4 py-3">
+                            <span className="rounded bg-slate-100 px-1.5 py-0.5 text-xs font-semibold text-slate-600">{f.currency}</span>
+                          </td>
+                          <td className="whitespace-nowrap px-4 py-3 text-right">{fmtMoney(f.total_limit, f.currency)}</td>
+                          <td className="whitespace-nowrap px-4 py-3 text-right text-amber-700">{fmtMoney(utilized, f.currency)}</td>
+                          <td className={`whitespace-nowrap px-4 py-3 text-right font-semibold ${f.is_frozen ? 'text-sky-700' : available < 0 ? 'text-red-600' : 'text-emerald-700'}`}>
+                            {f.is_frozen ? (
+                              <div title={`Unused limit not usable while frozen: ${fmtMoney(theoretical, f.currency)}`}>
+                                {theoretical > 0 && <div className="text-xs font-normal text-slate-400 line-through">{fmtMoney(theoretical, f.currency)}</div>}
+                                <div>{fmtMoney(0, f.currency)}</div>
+                                <div className="text-[11px] font-medium text-sky-600">Available (Frozen)</div>
+                              </div>
+                            ) : (
+                              fmtMoney(available, f.currency)
+                            )}
+                          </td>
+                          <td className="whitespace-nowrap px-4 py-3 text-right">{fmtMoney(outstandingByFacility.get(f.id) ?? 0, f.currency)}</td>
+                          <td className="whitespace-nowrap px-4 py-3 text-right">{f.admin_fee_rate.toFixed(2)}%</td>
+                          <td className="whitespace-nowrap px-4 py-3 text-right font-medium">{fmtMoney(marginByFacility.get(f.id) ?? 0, f.currency)}</td>
+                          {canWrite && (
+                            <td className="whitespace-nowrap px-4 py-3 text-right">
+                              <FreezeToggleButton
+                                facility={f}
+                                busy={freezeBusyId === f.id}
+                                compact
+                                onFreeze={() => setFreezeTarget(f)}
+                                onUnfreeze={() => void unfreezeFacility(f)}
+                              />
+                              <button
+                                type="button"
+                                className="inline-flex items-center justify-center rounded-md p-2 text-slate-400 transition hover:bg-sky-50 hover:text-sky-600 sm:p-1.5"
+                                title="Edit facility"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  setEditFacility(f);
+                                }}
+                              >
+                                <Pencil className="h-4 w-4" />
+                              </button>
+                              <button
+                                type="button"
+                                className={btnDangerGhost}
+                                title={(drawdownCount.get(f.id) ?? 0) > 0 ? 'Has drawdowns' : 'Delete facility'}
+                                disabled={(drawdownCount.get(f.id) ?? 0) > 0}
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  void deleteFacility(f);
+                                }}
+                              >
+                                <Trash2 className="h-4 w-4" />
+                              </button>
+                            </td>
+                          )}
+                        </tr>
+                      );
+                    })
+                  )}
+                </tbody>
+              </table>
+            </div>
+
+            {/* Mobile: lender summary cards */}
+            <div className="divide-y divide-slate-100 md:hidden">
               {visibleFacilities.length === 0 ? (
-                <EmptyRow colSpan={canWrite ? 9 : 8} text={facilities.length === 0 ? 'No credit facilities yet.' : 'No facilities match the filters.'} />
+                <p className="px-4 py-10 text-center text-sm text-slate-400">
+                  {facilities.length === 0 ? 'No credit facilities yet.' : 'No facilities match the filters.'}
+                </p>
               ) : (
                 visibleFacilities.map((f) => {
                   const utilized = utilizedByFacility.get(f.id) ?? 0;
                   const available = displayAvailable(f, utilized);
-                  const theoretical = f.total_limit - utilized;
                   const pct = f.total_limit > 0 ? Math.min(100, (utilized / f.total_limit) * 100) : 0;
                   const barColor = pct >= 90 ? 'bg-red-500' : pct >= 70 ? 'bg-amber-500' : 'bg-emerald-500';
                   const active = selectedFacility === f.id;
                   return (
-                    <tr
+                    <div
                       key={f.id}
+                      role="button"
+                      tabIndex={0}
                       onClick={() => setSelectedFacility(active ? null : f.id)}
-                      className={`cursor-pointer transition ${active ? 'bg-emerald-50' : f.is_frozen ? 'bg-sky-50/50 hover:bg-sky-50' : 'hover:bg-slate-50'}`}
+                      className={`space-y-3 px-4 py-4 transition ${active ? 'bg-emerald-50' : 'active:bg-slate-50'}`}
                     >
-                      <td className="min-w-[220px] px-4 py-3">
-                        <div className="flex items-center justify-between gap-2">
-                          <BankBadge name={f.lender_name} logoUrl={logoFor(f)} size="md" />
-                          <span className="text-xs text-slate-500">{pct.toFixed(1)}%</span>
-                        </div>
-                        {f.is_frozen && <FrozenBadge facility={f} />}
-                        <div className="mt-1.5 h-2 w-full overflow-hidden rounded-full bg-slate-200">
-                          <div className={`h-full rounded-full ${barColor}`} style={{ width: `${pct}%` }} />
-                        </div>
-                      </td>
-                      <td className="px-4 py-3">
-                        <span className="rounded bg-slate-100 px-1.5 py-0.5 text-xs font-semibold text-slate-600">{f.currency}</span>
-                      </td>
-                      <td className="whitespace-nowrap px-4 py-3 text-right">{fmtMoney(f.total_limit, f.currency)}</td>
-                      <td className="whitespace-nowrap px-4 py-3 text-right text-amber-700">{fmtMoney(utilized, f.currency)}</td>
-                      <td className={`whitespace-nowrap px-4 py-3 text-right font-semibold ${f.is_frozen ? 'text-sky-700' : available < 0 ? 'text-red-600' : 'text-emerald-700'}`}>
-                        {f.is_frozen ? (
-                          <div title={`Unused limit not usable while frozen: ${fmtMoney(theoretical, f.currency)}`}>
-                            {theoretical > 0 && <div className="text-xs font-normal text-slate-400 line-through">{fmtMoney(theoretical, f.currency)}</div>}
-                            <div>{fmtMoney(0, f.currency)}</div>
-                            <div className="text-[11px] font-medium text-sky-600">Available (Frozen)</div>
-                          </div>
-                        ) : (
-                          fmtMoney(available, f.currency)
-                        )}
-                      </td>
-                      <td className="whitespace-nowrap px-4 py-3 text-right">{fmtMoney(outstandingByFacility.get(f.id) ?? 0, f.currency)}</td>
-                      <td className="whitespace-nowrap px-4 py-3 text-right">{f.admin_fee_rate.toFixed(2)}%</td>
-                      <td className="whitespace-nowrap px-4 py-3 text-right font-medium">{fmtMoney(marginByFacility.get(f.id) ?? 0, f.currency)}</td>
+                      <div className="flex items-center justify-between gap-2">
+                        <BankBadge name={f.lender_name} logoUrl={logoFor(f)} size="md" nameClassName="text-base font-semibold text-slate-800" />
+                        <span className="shrink-0 text-xs font-semibold text-slate-500">{pct.toFixed(1)}% used</span>
+                      </div>
+                      {f.is_frozen && <FrozenBadge facility={f} />}
+                      <div className="h-2.5 w-full overflow-hidden rounded-full bg-slate-200">
+                        <div className={`h-full rounded-full ${barColor}`} style={{ width: `${pct}%` }} />
+                      </div>
+                      <div className="grid grid-cols-2 gap-3 text-sm">
+                        <MiniStat label="General Limit" value={fmtMoney(f.total_limit, f.currency)} />
+                        <MiniStat label="Active Utilized" value={fmtMoney(utilized, f.currency)} tone="amber" />
+                        <MiniStat
+                          label={f.is_frozen ? 'Available (Frozen)' : 'Available Balance'}
+                          value={fmtMoney(available, f.currency)}
+                          tone={f.is_frozen ? undefined : available < 0 ? 'red' : 'green'}
+                        />
+                        <MiniStat label="Profit Margin" value={fmtMoney(marginByFacility.get(f.id) ?? 0, f.currency)} />
+                        <MiniStat label="Outstanding" value={fmtMoney(outstandingByFacility.get(f.id) ?? 0, f.currency)} />
+                        <MiniStat label="Admin Fee" value={`${f.admin_fee_rate.toFixed(2)}%`} />
+                      </div>
+                      <p className="text-xs text-emerald-700">{active ? 'Showing this lender\'s drawdowns below · tap to clear' : 'Tap to filter drawdowns'}</p>
                       {canWrite && (
-                        <td className="whitespace-nowrap px-4 py-3 text-right">
+                        <div className="grid grid-cols-2 gap-2">
                           <FreezeToggleButton
                             facility={f}
                             busy={freezeBusyId === f.id}
-                            compact
                             onFreeze={() => setFreezeTarget(f)}
                             onUnfreeze={() => void unfreezeFacility(f)}
                           />
                           <button
                             type="button"
-                            className="inline-flex items-center justify-center rounded-md p-2 text-slate-400 transition hover:bg-sky-50 hover:text-sky-600 sm:p-1.5"
-                            title="Edit facility"
+                            className={`${btnSecondary} min-h-[44px] w-full`}
                             onClick={(e) => {
                               e.stopPropagation();
                               setEditFacility(f);
                             }}
                           >
-                            <Pencil className="h-4 w-4" />
+                            <Pencil className="h-4 w-4" /> Edit Facility
                           </button>
-                          <button
-                            type="button"
-                            className={btnDangerGhost}
-                            title={(drawdownCount.get(f.id) ?? 0) > 0 ? 'Has drawdowns' : 'Delete facility'}
-                            disabled={(drawdownCount.get(f.id) ?? 0) > 0}
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              void deleteFacility(f);
-                            }}
-                          >
-                            <Trash2 className="h-4 w-4" />
-                          </button>
-                        </td>
+                        </div>
                       )}
-                    </tr>
+                    </div>
                   );
                 })
               )}
-            </tbody>
-          </table>
-        </div>
-
-        {/* Mobile: lender summary cards */}
-        <div className="divide-y divide-slate-100 md:hidden">
-          {visibleFacilities.length === 0 ? (
-            <p className="px-4 py-10 text-center text-sm text-slate-400">
-              {facilities.length === 0 ? 'No credit facilities yet.' : 'No facilities match the filters.'}
-            </p>
-          ) : (
-            visibleFacilities.map((f) => {
-              const utilized = utilizedByFacility.get(f.id) ?? 0;
-              const available = displayAvailable(f, utilized);
-              const pct = f.total_limit > 0 ? Math.min(100, (utilized / f.total_limit) * 100) : 0;
-              const barColor = pct >= 90 ? 'bg-red-500' : pct >= 70 ? 'bg-amber-500' : 'bg-emerald-500';
-              const active = selectedFacility === f.id;
-              return (
-                <div
-                  key={f.id}
-                  role="button"
-                  tabIndex={0}
-                  onClick={() => setSelectedFacility(active ? null : f.id)}
-                  className={`space-y-3 px-4 py-4 transition ${active ? 'bg-emerald-50' : 'active:bg-slate-50'}`}
-                >
-                  <div className="flex items-center justify-between gap-2">
-                    <BankBadge name={f.lender_name} logoUrl={logoFor(f)} size="md" nameClassName="text-base font-semibold text-slate-800" />
-                    <span className="shrink-0 text-xs font-semibold text-slate-500">{pct.toFixed(1)}% used</span>
-                  </div>
-                  {f.is_frozen && <FrozenBadge facility={f} />}
-                  <div className="h-2.5 w-full overflow-hidden rounded-full bg-slate-200">
-                    <div className={`h-full rounded-full ${barColor}`} style={{ width: `${pct}%` }} />
-                  </div>
-                  <div className="grid grid-cols-2 gap-3 text-sm">
-                    <MiniStat label="General Limit" value={fmtMoney(f.total_limit, f.currency)} />
-                    <MiniStat label="Active Utilized" value={fmtMoney(utilized, f.currency)} tone="amber" />
-                    <MiniStat
-                      label={f.is_frozen ? 'Available (Frozen)' : 'Available Balance'}
-                      value={fmtMoney(available, f.currency)}
-                      tone={f.is_frozen ? undefined : available < 0 ? 'red' : 'green'}
-                    />
-                    <MiniStat label="Profit Margin" value={fmtMoney(marginByFacility.get(f.id) ?? 0, f.currency)} />
-                    <MiniStat label="Outstanding" value={fmtMoney(outstandingByFacility.get(f.id) ?? 0, f.currency)} />
-                    <MiniStat label="Admin Fee" value={`${f.admin_fee_rate.toFixed(2)}%`} />
-                  </div>
-                  <p className="text-xs text-emerald-700">{active ? 'Showing this lender\'s drawdowns below · tap to clear' : 'Tap to filter drawdowns'}</p>
-                  {canWrite && (
-                    <div className="grid grid-cols-2 gap-2">
-                      <FreezeToggleButton
-                        facility={f}
-                        busy={freezeBusyId === f.id}
-                        onFreeze={() => setFreezeTarget(f)}
-                        onUnfreeze={() => void unfreezeFacility(f)}
-                      />
-                      <button
-                        type="button"
-                        className={`${btnSecondary} min-h-[44px] w-full`}
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          setEditFacility(f);
-                        }}
-                      >
-                        <Pencil className="h-4 w-4" /> Edit Facility
-                      </button>
-                    </div>
-                  )}
-                </div>
-              );
-            })
-          )}
-        </div>
+            </div>
+          </>
+        )}
       </div>
 
       {/* Executive treasury tools */}
@@ -5907,119 +5996,127 @@ function FacilitiesTab({
       {/* Drawdown form with 2-mode calculator */}
       {canWrite && facilities.length > 0 && (
         <form onSubmit={submitDrawdown} className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm sm:p-5">
-          <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
+          <div className={`flex flex-wrap items-center justify-between gap-3 ${ddFormOpen ? 'mb-4' : ''}`}>
             <h2 className="flex items-center gap-2 text-sm font-bold text-slate-700">
               <Calculator className="h-4 w-4 text-emerald-600" /> Record New Facility Drawdown
             </h2>
-            <div className="grid w-full grid-cols-2 rounded-lg bg-slate-100 p-1 text-xs font-semibold sm:w-auto">
-              <button
-                type="button"
-                onClick={() => setCalcMode('rate')}
-                className={`rounded-md px-3 py-2 transition sm:py-1.5 ${calcMode === 'rate' ? 'bg-white text-slate-800 shadow' : 'text-slate-500'}`}
-              >
-                A · By Duration &amp; Rate
-              </button>
-              <button
-                type="button"
-                onClick={() => setCalcMode('exact')}
-                className={`rounded-md px-3 py-2 transition sm:py-1.5 ${calcMode === 'exact' ? 'bg-white text-slate-800 shadow' : 'text-slate-500'}`}
-              >
-                B · By Repayment Value &amp; Date
-              </button>
-            </div>
-          </div>
-
-          <div className="grid grid-cols-1 gap-4 md:grid-cols-3 lg:grid-cols-6">
-            <div className="lg:col-span-2">
-              <label className={labelCls}>Lender</label>
-              <select className={inputCls} value={facilityId} onChange={(e) => setFacilityId(e.target.value)} required>
-                <option value="">— Select lender —</option>
-                {facilities.map((f) => (
-                  <option key={f.id} value={f.id} disabled={f.is_frozen}>
-                    {f.lender_name} ({f.currency}){f.is_frozen ? ' (Frozen - Unavailable)' : ''}
-                  </option>
-                ))}
-              </select>
-              {formFacility && !formFacility.is_frozen && (
-                <p className="mt-1 text-xs text-slate-500">Available: {fmtMoney(formAvailable, formFacility.currency)}</p>
-              )}
-              {facilities.some((f) => f.is_frozen) && (
-                <p className="mt-1 flex items-center gap-1 text-xs text-sky-700">
-                  <Snowflake className="h-3.5 w-3.5" /> Frozen facilities can&apos;t take new drawdowns until unfrozen.
-                </p>
-              )}
-            </div>
-            <div>
-              <label className={labelCls}>Grant Date</label>
-              <input type="date" className={inputCls} value={grantDate} onChange={(e) => setGrantDate(e.target.value)} required />
-            </div>
-            <div>
-              <label className={labelCls}>Principal Amount</label>
-              <input type="number" min="0" step="0.01" className={inputCls} value={principal} onChange={(e) => setPrincipal(e.target.value)} placeholder="0.00" required />
-            </div>
-
-            {calcMode === 'rate' ? (
-              <>
-                <div>
-                  <label className={labelCls}>Duration (Days)</label>
-                  <input type="number" min="1" step="1" className={inputCls} value={durationInput} onChange={(e) => setDurationInput(e.target.value)} required />
-                </div>
-                <div>
-                  <label className={labelCls}>Profit Rate (%)</label>
-                  <input type="number" min="0" step="0.0001" className={inputCls} value={rateInput} onChange={(e) => setRateInput(e.target.value)} placeholder="e.g. 6.5" required />
-                </div>
-              </>
-            ) : (
-              <>
-                <div>
-                  <label className={labelCls}>Repayment Date</label>
-                  <input type="date" className={inputCls} value={repaymentDateInput} onChange={(e) => setRepaymentDateInput(e.target.value)} required />
-                </div>
-                <div>
-                  <label className={labelCls}>Repayment Amount</label>
-                  <input type="number" min="0" step="0.01" className={inputCls} value={repaymentAmountInput} onChange={(e) => setRepaymentAmountInput(e.target.value)} placeholder="0.00" required />
-                </div>
-              </>
-            )}
-
-            <div className="md:col-span-3 lg:col-span-6">
-              <div className="grid grid-cols-2 gap-3 rounded-xl border border-emerald-100 bg-emerald-50/60 p-3 sm:grid-cols-3 lg:grid-cols-5">
-                <CalcCell label="Repayment Date" value={calc.repaymentDate ? fmtDate(calc.repaymentDate) : '—'} auto={calcMode === 'rate'} />
-                <CalcCell label="Duration" value={`${calc.durationDays} days`} auto={calcMode === 'exact'} />
-                <CalcCell
-                  label="Profit Rate"
-                  value={calc.profitRate === null ? '—' : `${calc.profitRate.toFixed(calcMode === 'rate' ? 2 : 4)}%`}
-                  auto={calcMode === 'exact'}
-                />
-                <CalcCell label="Profit Margin" value={fmtMoney(calc.margin, cur)} auto danger={calc.margin < 0} />
-                <CalcCell label="Repayment Amount" value={fmtMoney(calc.repaymentAmount, cur)} auto={calcMode === 'rate'} strong />
+            <div className="flex w-full flex-wrap items-center gap-2 sm:w-auto">
+              {ddFormOpen && (
+              <div className="grid w-full grid-cols-2 rounded-lg bg-slate-100 p-1 text-xs font-semibold sm:w-auto">
+                <button
+                  type="button"
+                  onClick={() => setCalcMode('rate')}
+                  className={`rounded-md px-3 py-2 transition sm:py-1.5 ${calcMode === 'rate' ? 'bg-white text-slate-800 shadow' : 'text-slate-500'}`}
+                >
+                  A · By Duration &amp; Rate
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setCalcMode('exact')}
+                  className={`rounded-md px-3 py-2 transition sm:py-1.5 ${calcMode === 'exact' ? 'bg-white text-slate-800 shadow' : 'text-slate-500'}`}
+                >
+                  B · By Repayment Value &amp; Date
+                </button>
               </div>
-              <p className="mt-1 text-[11px] text-slate-500">
-                {calcMode === 'rate'
-                  ? 'Profit Margin = Principal × (Rate ÷ 100) × (Days ÷ 360). Repayment Date = Grant Date + Days.'
-                  : 'Duration = Repayment Date − Grant Date. Profit Margin = Repayment Amount − Principal. Rate shown is the implied annual rate (360-day basis).'}
-              </p>
-            </div>
-
-            <div className="md:col-span-1 lg:col-span-2">
-              <label className={labelCls}>Category</label>
-              <DrawdownCategorySelect categories={categories} value={ddCategory ?? defaultBankCategory} onChange={setDdCategory} />
-            </div>
-            <div className="md:col-span-1 lg:col-span-1">
-              <label className={labelCls}>Bank Reference #</label>
-              <input className={inputCls} value={bankRef} onChange={(e) => setBankRef(e.target.value)} placeholder="e.g. TRF-2026-0147" />
-            </div>
-            <div className="md:col-span-1 lg:col-span-2">
-              <label className={labelCls}>Notes</label>
-              <input className={inputCls} value={notes} onChange={(e) => setNotes(e.target.value)} placeholder="Optional" />
-            </div>
-            <div className="flex items-end">
-              <button type="submit" className={`${btnPrimary} w-full`} disabled={saving}>
-                {saving ? <Loader2 className="h-4 w-4 animate-spin" /> : <Plus className="h-4 w-4" />}
-                Add Drawdown
-              </button>
+              )}
+              <SectionToggle open={ddFormOpen} onToggle={toggleDdFormOpen} label="Record New Facility Drawdown" />
             </div>
           </div>
+          {ddFormOpen && (
+            <>
+              <div className="grid grid-cols-1 gap-4 md:grid-cols-3 lg:grid-cols-6">
+                <div className="lg:col-span-2">
+                  <label className={labelCls}>Lender</label>
+                  <select className={inputCls} value={facilityId} onChange={(e) => setFacilityId(e.target.value)} required>
+                    <option value="">— Select lender —</option>
+                    {facilities.map((f) => (
+                      <option key={f.id} value={f.id} disabled={f.is_frozen}>
+                        {f.lender_name} ({f.currency}){f.is_frozen ? ' (Frozen - Unavailable)' : ''}
+                      </option>
+                    ))}
+                  </select>
+                  {formFacility && !formFacility.is_frozen && (
+                    <p className="mt-1 text-xs text-slate-500">Available: {fmtMoney(formAvailable, formFacility.currency)}</p>
+                  )}
+                  {facilities.some((f) => f.is_frozen) && (
+                    <p className="mt-1 flex items-center gap-1 text-xs text-sky-700">
+                      <Snowflake className="h-3.5 w-3.5" /> Frozen facilities can&apos;t take new drawdowns until unfrozen.
+                    </p>
+                  )}
+                </div>
+                <div>
+                  <label className={labelCls}>Grant Date</label>
+                  <input type="date" className={inputCls} value={grantDate} onChange={(e) => setGrantDate(e.target.value)} required />
+                </div>
+                <div>
+                  <label className={labelCls}>Principal Amount</label>
+                  <input type="number" min="0" step="0.01" className={inputCls} value={principal} onChange={(e) => setPrincipal(e.target.value)} placeholder="0.00" required />
+                </div>
+
+                {calcMode === 'rate' ? (
+                  <>
+                    <div>
+                      <label className={labelCls}>Duration (Days)</label>
+                      <input type="number" min="1" step="1" className={inputCls} value={durationInput} onChange={(e) => setDurationInput(e.target.value)} required />
+                    </div>
+                    <div>
+                      <label className={labelCls}>Profit Rate (%)</label>
+                      <input type="number" min="0" step="0.0001" className={inputCls} value={rateInput} onChange={(e) => setRateInput(e.target.value)} placeholder="e.g. 6.5" required />
+                    </div>
+                  </>
+                ) : (
+                  <>
+                    <div>
+                      <label className={labelCls}>Repayment Date</label>
+                      <input type="date" className={inputCls} value={repaymentDateInput} onChange={(e) => setRepaymentDateInput(e.target.value)} required />
+                    </div>
+                    <div>
+                      <label className={labelCls}>Repayment Amount</label>
+                      <input type="number" min="0" step="0.01" className={inputCls} value={repaymentAmountInput} onChange={(e) => setRepaymentAmountInput(e.target.value)} placeholder="0.00" required />
+                    </div>
+                  </>
+                )}
+
+                <div className="md:col-span-3 lg:col-span-6">
+                  <div className="grid grid-cols-2 gap-3 rounded-xl border border-emerald-100 bg-emerald-50/60 p-3 sm:grid-cols-3 lg:grid-cols-5">
+                    <CalcCell label="Repayment Date" value={calc.repaymentDate ? fmtDate(calc.repaymentDate) : '—'} auto={calcMode === 'rate'} />
+                    <CalcCell label="Duration" value={`${calc.durationDays} days`} auto={calcMode === 'exact'} />
+                    <CalcCell
+                      label="Profit Rate"
+                      value={calc.profitRate === null ? '—' : `${calc.profitRate.toFixed(calcMode === 'rate' ? 2 : 4)}%`}
+                      auto={calcMode === 'exact'}
+                    />
+                    <CalcCell label="Profit Margin" value={fmtMoney(calc.margin, cur)} auto danger={calc.margin < 0} />
+                    <CalcCell label="Repayment Amount" value={fmtMoney(calc.repaymentAmount, cur)} auto={calcMode === 'rate'} strong />
+                  </div>
+                  <p className="mt-1 text-[11px] text-slate-500">
+                    {calcMode === 'rate'
+                      ? 'Profit Margin = Principal × (Rate ÷ 100) × (Days ÷ 360). Repayment Date = Grant Date + Days.'
+                      : 'Duration = Repayment Date − Grant Date. Profit Margin = Repayment Amount − Principal. Rate shown is the implied annual rate (360-day basis).'}
+                  </p>
+                </div>
+
+                <div className="md:col-span-1 lg:col-span-2">
+                  <label className={labelCls}>Category</label>
+                  <DrawdownCategorySelect categories={categories} value={ddCategory ?? defaultBankCategory} onChange={setDdCategory} />
+                </div>
+                <div className="md:col-span-1 lg:col-span-1">
+                  <label className={labelCls}>Bank Reference #</label>
+                  <input className={inputCls} value={bankRef} onChange={(e) => setBankRef(e.target.value)} placeholder="e.g. TRF-2026-0147" />
+                </div>
+                <div className="md:col-span-1 lg:col-span-2">
+                  <label className={labelCls}>Notes</label>
+                  <input className={inputCls} value={notes} onChange={(e) => setNotes(e.target.value)} placeholder="Optional" />
+                </div>
+                <div className="flex items-end">
+                  <button type="submit" className={`${btnPrimary} w-full`} disabled={saving}>
+                    {saving ? <Loader2 className="h-4 w-4 animate-spin" /> : <Plus className="h-4 w-4" />}
+                    Add Drawdown
+                  </button>
+                </div>
+              </div>
+            </>
+          )}
         </form>
       )}
 
