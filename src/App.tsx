@@ -2312,6 +2312,108 @@ function FilterTh<T>({
 }
 
 /** Slim bar of dismissible active-filter chips + Clear All (renders nothing when no filter is active). */
+/* ------------------------------------------------------------------ */
+/* Table quick search (UI-only; filters rows already loaded)           */
+/* ------------------------------------------------------------------ */
+type SearchExtra = string | number | null | undefined;
+const SEARCH_SKIP_KEYS = new Set([
+  'id', 'company_id', 'created_by', 'logo_url', 'payee_id', 'category_id', 'facility_id', 'financier_id', 'tranche_id', 'drawdown_id',
+]);
+const ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}/;
+
+function pushSearchTokens(v: unknown, out: string[], depth: number) {
+  if (v === null || v === undefined) return;
+  if (typeof v === 'number') {
+    if (!Number.isFinite(v)) return;
+    out.push(String(v), v.toFixed(2), v.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 }));
+    return;
+  }
+  if (typeof v === 'string') {
+    out.push(v);
+    if (ISO_DATE_RE.test(v)) out.push(fmtDate(v.slice(0, 10)));
+    return;
+  }
+  if (typeof v === 'boolean') return;
+  if (typeof v === 'object' && depth < 2) {
+    for (const [k, val] of Object.entries(v as Record<string, unknown>)) {
+      if (!SEARCH_SKIP_KEYS.has(k)) pushSearchTokens(val, out, depth + 1);
+    }
+  }
+}
+
+/** Lower-cased text of every visible field of a row (+ resolved names), used by the table search bars. */
+function rowSearchText(row: object, extras: SearchExtra[] = []): string {
+  const out: string[] = [];
+  pushSearchTokens(row, out, 0);
+  for (const e of extras) pushSearchTokens(e, out, 2);
+  return out.join(' \u0001 ').toLowerCase();
+}
+
+/** Every word of the query must appear somewhere in the row (amount commas are optional). */
+function matchesSearch(hay: string, query: string): boolean {
+  const words = query.trim().toLowerCase().split(/\s+/).filter(Boolean);
+  return words.every((w) => hay.includes(w) || (w.includes(',') && hay.includes(w.replace(/,/g, ''))));
+}
+
+function filterBySearch<T extends object>(rows: T[], query: string, extras?: (r: T) => SearchExtra[]): T[] {
+  if (!query.trim()) return rows;
+  return rows.filter((r) => matchesSearch(rowSearchText(r, extras ? extras(r) : []), query));
+}
+
+function searchChipFor(query: string, clear: () => void) {
+  const q = query.trim();
+  return q ? [{ key: '__search', label: `Search: "${q}"`, onRemove: clear }] : [];
+}
+
+function TableSearchBar({
+  value,
+  onChange,
+  placeholder = 'Search by reference, name, amount, date, notes…',
+  shown,
+  total,
+}: {
+  value: string;
+  onChange: (v: string) => void;
+  placeholder?: string;
+  shown: number;
+  total: number;
+}) {
+  const active = value.trim().length > 0;
+  return (
+    <div className="flex flex-col gap-2 border-b border-slate-200 bg-slate-50/60 px-4 py-2.5 sm:flex-row sm:items-center sm:px-5">
+      <div className="relative w-full sm:max-w-md">
+        <Search className="pointer-events-none absolute left-2.5 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
+        <input
+          type="search"
+          className={`${inputCls} bg-white pl-8 pr-8`}
+          placeholder={placeholder}
+          value={value}
+          onChange={(e) => onChange(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === 'Escape') onChange('');
+          }}
+          aria-label="Search table"
+        />
+        {active && (
+          <button
+            type="button"
+            className="absolute right-1.5 top-1/2 -translate-y-1/2 rounded p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-600"
+            onClick={() => onChange('')}
+            aria-label="Clear search"
+          >
+            <X className="h-3.5 w-3.5" />
+          </button>
+        )}
+      </div>
+      {active && (
+        <span className={`text-xs font-medium ${shown === 0 ? 'text-rose-600' : 'text-slate-500'}`}>
+          {shown === 0 ? 'No matching rows' : `${shown} of ${total} row(s) match`}
+        </span>
+      )}
+    </div>
+  );
+}
+
 function FilterChipsBar<T>({
   cols,
   filters,
@@ -3552,26 +3654,22 @@ function PayablesTab({
 
   /** Rows after the global search + "hide paid" toggle (source for the filter value lists). */
   const baseRows = useMemo(() => {
-    const q = search.trim().toLowerCase();
-    return payables
-      .filter((p) => (hidePaid ? p.status !== 'Paid' : true))
-      .filter((p) => {
-        if (!q) return true;
-        const hay = [
-          partyName(p),
-          p.is_bank_repayment ? 'bank financing' : 'operational payable',
-          categoryName.get(p.category_id ?? '') ?? '',
-          p.description,
-          p.currency,
-          p.status,
-          p.due_date,
-          String(p.total_amount),
-        ]
-          .join(' ')
-          .toLowerCase();
-        return hay.includes(q);
-      });
-  }, [payables, hidePaid, search, partyName, categoryName]);
+    const unpaidFirst = payables.filter((p) => (hidePaid ? p.status !== 'Paid' : true));
+    return filterBySearch(unpaidFirst, search, (p) => {
+      const dd = p.drawdown_id ? drawdownById.get(p.drawdown_id) : undefined;
+      return [
+        partyName(p),
+        p.is_bank_repayment ? 'bank financing bank' : 'operational payable vendor',
+        categoryName.get(p.category_id ?? '') ?? '',
+        Math.max(0, p.total_amount - p.paid_amount),
+        countdownText(p.due_date, p.status),
+        p.is_recurring ? 'recurring' : '',
+        dd?.notes,
+        dd?.principal_amount,
+        dd?.repayment_amount,
+      ];
+    });
+  }, [payables, hidePaid, search, partyName, categoryName, drawdownById]);
 
   const visible = useMemo(
     () =>
@@ -3894,7 +3992,7 @@ function PayablesTab({
             <ExportButtons onExcel={onExcel} onPdf={onPdf} count={visible.length} />
             <div className="relative w-full sm:w-64">
               <Search className="pointer-events-none absolute left-2.5 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
-              <input className={`${inputCls} pl-8`} placeholder="Search payee, category, description…" value={search} onChange={(e) => setSearch(e.target.value)} />
+              <input className={`${inputCls} pl-8`} placeholder="Search reference, payee, amount, date, description…" value={search} onChange={(e) => setSearch(e.target.value)} />
             </div>
             <label className="flex min-h-[40px] cursor-pointer items-center gap-2 text-sm text-slate-600">
               <input type="checkbox" className="h-5 w-5 accent-emerald-600 sm:h-4 sm:w-4" checked={hidePaid} onChange={(e) => setHidePaid(e.target.checked)} />
@@ -5101,6 +5199,8 @@ function FacilitiesTab({
   // Column filters (the drawdown "Lender" filter doubles as the "click a lender row" filter)
   const facFilters = useColumnFilters();
   const ddFilters = useColumnFilters();
+  const [facSearch, setFacSearch] = useState('');
+  const [ddSearch, setDdSearch] = useState('');
   const lenderFilter = ddFilters.state.lender;
   const selectedFacility =
     lenderFilter && lenderFilter.kind === 'set' && lenderFilter.values.length === 1
@@ -5206,12 +5306,21 @@ function FacilitiesTab({
     [facilityById],
   );
   const dc = useMemo(() => Object.fromEntries(ddCols.map((c) => [c.key, c])) as Record<string, ColumnDef<Drawdown>>, [ddCols]);
+  const searchedDrawdowns = useMemo(
+    () =>
+      filterBySearch(drawdowns, ddSearch, (d) => {
+        const f = facilityById.get(d.facility_id);
+        return [f?.lender_name, f?.currency, ddStatus(d), drawdownRemaining(d), d.repayment_amount - d.principal_amount];
+      }),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [drawdowns, ddSearch, facilityById],
+  );
   const visibleDrawdowns = useMemo(
     () =>
-      applyColumnFilters(drawdowns, ddCols, ddFilters.state).sort((a, b) =>
+      applyColumnFilters(searchedDrawdowns, ddCols, ddFilters.state).sort((a, b) =>
         a.repayment_date < b.repayment_date ? -1 : a.repayment_date > b.repayment_date ? 1 : 0,
       ),
-    [drawdowns, ddCols, ddFilters.state],
+    [searchedDrawdowns, ddCols, ddFilters.state],
   );
 
   const facCols = useMemo<ColumnDef<Facility>[]>(
@@ -5225,7 +5334,19 @@ function FacilitiesTab({
     [utilizedByFacility],
   );
   const fc = useMemo(() => Object.fromEntries(facCols.map((c) => [c.key, c])) as Record<string, ColumnDef<Facility>>, [facCols]);
-  const visibleFacilities = useMemo(() => applyColumnFilters(facilities, facCols, facFilters.state), [facilities, facCols, facFilters.state]);
+  const searchedFacilities = useMemo(
+    () =>
+      filterBySearch(facilities, facSearch, (f) => [
+        f.is_frozen ? FROZEN_LABEL : 'Active',
+        utilizedByFacility.get(f.id) ?? 0,
+        displayAvailable(f, utilizedByFacility.get(f.id) ?? 0),
+      ]),
+    [facilities, facSearch, utilizedByFacility],
+  );
+  const visibleFacilities = useMemo(
+    () => applyColumnFilters(searchedFacilities, facCols, facFilters.state),
+    [searchedFacilities, facCols, facFilters.state],
+  );
 
   /* ---- Facility summary export ---- */
   const facHeaders = [
@@ -5266,7 +5387,7 @@ function FacilitiesTab({
     const ok = exportPDF({
       title: 'Credit Facilities Summary',
       company: companyName,
-      filters: filterSummary(facCols, facFilters.state),
+      filters: [...(facSearch.trim() ? [`Search: "${facSearch.trim()}"`] : []), ...filterSummary(facCols, facFilters.state)],
       headers: facHeaders,
       rows: facRows(),
       numericCols: [3, 4, 5, 7, 9],
@@ -5332,7 +5453,7 @@ function FacilitiesTab({
     const ok = exportPDF({
       title: 'Facility Drawdowns',
       company: companyName,
-      filters: filterSummary(ddCols, ddFilters.state),
+      filters: [...(ddSearch.trim() ? [`Search: "${ddSearch.trim()}"`] : []), ...filterSummary(ddCols, ddFilters.state)],
       headers: ddHeaders,
       rows: ddRows(),
       numericCols: [3, 7, 8, 9, 10, 11],
@@ -5596,17 +5717,26 @@ function FacilitiesTab({
             )}
           </div>
         </div>
-        <FilterChipsBar cols={facCols} filters={facFilters} />
-        <MobileFilterBar cols={facCols} rows={facilities} filters={facFilters} />
+        <TableSearchBar value={facSearch} onChange={setFacSearch} placeholder="Search lender, limit, amount, status…" shown={visibleFacilities.length} total={facilities.length} />
+        <FilterChipsBar
+          cols={facCols}
+          filters={facFilters}
+          extras={searchChipFor(facSearch, () => setFacSearch(''))}
+          onClearAll={() => {
+            facFilters.clearAll();
+            setFacSearch('');
+          }}
+        />
+        <MobileFilterBar cols={facCols} rows={searchedFacilities} filters={facFilters} />
         <div className="hidden overflow-x-auto md:block">
           <table className="min-w-full divide-y divide-slate-200 text-sm">
             <thead className="bg-slate-50 text-left text-xs font-semibold uppercase tracking-wide text-slate-500">
               <tr>
-                <FilterTh label="Lender" col={fc.lender} rows={facilities} filters={facFilters} />
-                <FilterTh label="Currency" col={fc.currency} rows={facilities} filters={facFilters} />
-                <FilterTh label="General Limit" col={fc.limit} rows={facilities} filters={facFilters} align="right" />
+                <FilterTh label="Lender" col={fc.lender} rows={searchedFacilities} filters={facFilters} />
+                <FilterTh label="Currency" col={fc.currency} rows={searchedFacilities} filters={facFilters} />
+                <FilterTh label="General Limit" col={fc.limit} rows={searchedFacilities} filters={facFilters} align="right" />
                 <th className="px-4 py-3 text-right">Active Utilized</th>
-                <FilterTh label="Available Balance" col={fc.available} rows={facilities} filters={facFilters} align="right" />
+                <FilterTh label="Available Balance" col={fc.available} rows={searchedFacilities} filters={facFilters} align="right" />
                 <th className="px-4 py-3 text-right">Outstanding Repayments</th>
                 <th className="px-4 py-3 text-right">Admin Fee %</th>
                 <th className="px-4 py-3 text-right">Total Profit Margin</th>
@@ -5914,24 +6044,33 @@ function FacilitiesTab({
             <ExportButtons onExcel={ddExcel} onPdf={ddPdf} count={visibleDrawdowns.length} />
           </div>
         </div>
-        <FilterChipsBar cols={ddCols} filters={ddFilters} />
-        <MobileFilterBar cols={ddCols} rows={drawdowns} filters={ddFilters} />
+        <TableSearchBar value={ddSearch} onChange={setDdSearch} placeholder="Search bank ref (e.g. CALCPM…), lender, amount, date…" shown={visibleDrawdowns.length} total={drawdowns.length} />
+        <FilterChipsBar
+          cols={ddCols}
+          filters={ddFilters}
+          extras={searchChipFor(ddSearch, () => setDdSearch(''))}
+          onClearAll={() => {
+            ddFilters.clearAll();
+            setDdSearch('');
+          }}
+        />
+        <MobileFilterBar cols={ddCols} rows={searchedDrawdowns} filters={ddFilters} />
         <div className="hidden overflow-x-auto md:block">
           <table className="min-w-full divide-y divide-slate-200 text-sm">
             <thead className="bg-slate-50 text-left text-xs font-semibold uppercase tracking-wide text-slate-500">
               <tr>
-                <FilterTh label="Lender" col={dc.lender} rows={drawdowns} filters={ddFilters} />
-                <FilterTh label="Grant Date" col={dc.grant} rows={drawdowns} filters={ddFilters} />
-                <FilterTh label="Principal" col={dc.principal} rows={drawdowns} filters={ddFilters} align="right" />
+                <FilterTh label="Lender" col={dc.lender} rows={searchedDrawdowns} filters={ddFilters} />
+                <FilterTh label="Grant Date" col={dc.grant} rows={searchedDrawdowns} filters={ddFilters} />
+                <FilterTh label="Principal" col={dc.principal} rows={searchedDrawdowns} filters={ddFilters} align="right" />
                 <th className="px-4 py-3 text-right">Rate</th>
                 <th className="px-4 py-3 text-right">Duration</th>
-                <FilterTh label="Repayment Date" col={dc.repDate} rows={drawdowns} filters={ddFilters} />
+                <FilterTh label="Repayment Date" col={dc.repDate} rows={searchedDrawdowns} filters={ddFilters} />
                 <th className="px-4 py-3 text-right">Repayment Value</th>
                 <th className="px-4 py-3 text-right">Paid So Far</th>
-                <FilterTh label="Remaining Balance" col={dc.remaining} rows={drawdowns} filters={ddFilters} align="right" />
+                <FilterTh label="Remaining Balance" col={dc.remaining} rows={searchedDrawdowns} filters={ddFilters} align="right" />
                 <th className="px-4 py-3 text-right">Profit Margin</th>
                 <th className="px-4 py-3 text-right">Utilized</th>
-                <FilterTh label="Status" col={dc.status} rows={drawdowns} filters={ddFilters} />
+                <FilterTh label="Status" col={dc.status} rows={searchedDrawdowns} filters={ddFilters} />
                 {canWrite && <th className="px-4 py-3 text-right">Actions</th>}
               </tr>
             </thead>
@@ -6277,6 +6416,9 @@ function IndividualFinancingTab({
   const today = todayISO();
   const finFilters = useColumnFilters();
   const trFilters = useColumnFilters();
+  const [finSearch, setFinSearch] = useState('');
+  const [trSearch, setTrSearch] = useState('');
+  const [histSearch, setHistSearch] = useState('');
   const [showAddFinancier, setShowAddFinancier] = useState(false);
   const [repayTarget, setRepayTarget] = useState<FundingTranche | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
@@ -6336,7 +6478,11 @@ function IndividualFinancingTab({
     [],
   );
   const fc = useMemo(() => Object.fromEntries(finCols.map((c) => [c.key, c])) as Record<string, ColumnDef<FinancierSummary>>, [finCols]);
-  const visibleSummaries = useMemo(() => applyColumnFilters(summaries, finCols, finFilters.state), [summaries, finCols, finFilters.state]);
+  const searchedSummaries = useMemo(() => filterBySearch(summaries, finSearch), [summaries, finSearch]);
+  const visibleSummaries = useMemo(
+    () => applyColumnFilters(searchedSummaries, finCols, finFilters.state),
+    [searchedSummaries, finCols, finFilters.state],
+  );
 
   /* Tranche filters (the "Financier" filter doubles as "click a financier row") */
   const trCols = useMemo<ColumnDef<FundingTranche>[]>(
@@ -6350,13 +6496,23 @@ function IndividualFinancingTab({
     [financierById],
   );
   const tc = useMemo(() => Object.fromEntries(trCols.map((c) => [c.key, c])) as Record<string, ColumnDef<FundingTranche>>, [trCols]);
+  const searchedTranches = useMemo(
+    () =>
+      filterBySearch(tranches, trSearch, (t) => [
+        financierById.get(t.financier_id)?.name,
+        financierById.get(t.financier_id)?.currency,
+        t.status === 'settled' ? 'Settled' : 'Active',
+        trancheRemaining(t),
+      ]),
+    [tranches, trSearch, financierById],
+  );
   const visibleTranches = useMemo(
     () =>
-      applyColumnFilters(tranches, trCols, trFilters.state).sort((a, b) => {
+      applyColumnFilters(searchedTranches, trCols, trFilters.state).sort((a, b) => {
         if (a.status !== b.status) return a.status === 'active' ? -1 : 1;
         return a.funding_date < b.funding_date ? -1 : a.funding_date > b.funding_date ? 1 : 0;
       }),
-    [tranches, trCols, trFilters.state],
+    [searchedTranches, trCols, trFilters.state],
   );
   const finFilter = trFilters.state.financier;
   const selectedFinancierName = finFilter && finFilter.kind === 'set' && finFilter.values.length === 1 ? finFilter.values[0] : null;
@@ -6393,7 +6549,7 @@ function IndividualFinancingTab({
     const ok = exportPDF({
       title: 'Individual Financing (Revolving) — Financier Summary',
       company: companyName,
-      filters: filterSummary(finCols, finFilters.state),
+      filters: [...(finSearch.trim() ? [`Search: "${finSearch.trim()}"`] : []), ...filterSummary(finCols, finFilters.state)],
       headers: finHeaders,
       rows: finRows(),
       numericCols: [5, 6, 7, 8, 9, 10],
@@ -6445,7 +6601,7 @@ function IndividualFinancingTab({
     const ok = exportPDF({
       title: 'Individual Financing (Revolving) — Tranches Breakdown',
       company: companyName,
-      filters: filterSummary(trCols, trFilters.state),
+      filters: [...(trSearch.trim() ? [`Search: "${trSearch.trim()}"`] : []), ...filterSummary(trCols, trFilters.state)],
       headers: trHeaders,
       rows: trRows(),
       numericCols: [3, 5, 6, 7, 9, 10],
@@ -6546,11 +6702,22 @@ function IndividualFinancingTab({
     notify('Financier deleted.');
   };
 
-  const history = useMemo(
+  const historyAll = useMemo(
     () => [...repayments].sort((a, b) => (a.repayment_date < b.repayment_date ? 1 : a.repayment_date > b.repayment_date ? -1 : 0)),
     [repayments],
   );
   const trancheById = useMemo(() => new Map(tranches.map((t) => [t.id, t])), [tranches]);
+  const history = useMemo(
+    () =>
+      filterBySearch(historyAll, histSearch, (x) => [
+        finName(x.financier_id),
+        x.tranche_id ? trancheById.get(x.tranche_id)?.reference_code : '',
+        x.repayment_type === 'principal' ? 'Principal' : 'Profit',
+        curOf(x.financier_id),
+      ]),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [historyAll, histSearch, trancheById, financierById],
+  );
 
   return (
     <div className="space-y-6">
@@ -6585,21 +6752,30 @@ function IndividualFinancingTab({
             )}
           </div>
         </div>
-        <FilterChipsBar cols={finCols} filters={finFilters} />
-        <MobileFilterBar cols={finCols} rows={summaries} filters={finFilters} />
+        <TableSearchBar value={finSearch} onChange={setFinSearch} placeholder="Search financier, phone, amount, notes…" shown={visibleSummaries.length} total={summaries.length} />
+        <FilterChipsBar
+          cols={finCols}
+          filters={finFilters}
+          extras={searchChipFor(finSearch, () => setFinSearch(''))}
+          onClearAll={() => {
+            finFilters.clearAll();
+            setFinSearch('');
+          }}
+        />
+        <MobileFilterBar cols={finCols} rows={searchedSummaries} filters={finFilters} />
         <div className="hidden overflow-x-auto md:block">
           <table className="min-w-full divide-y divide-slate-200 text-sm">
             <thead className="bg-slate-50 text-left text-xs font-semibold uppercase tracking-wide text-slate-500">
               <tr>
-                <FilterTh label="Financier" col={fc.financier} rows={summaries} filters={finFilters} />
-                <FilterTh label="Currency" col={fc.currency} rows={summaries} filters={finFilters} />
+                <FilterTh label="Financier" col={fc.financier} rows={searchedSummaries} filters={finFilters} />
+                <FilterTh label="Currency" col={fc.currency} rows={searchedSummaries} filters={finFilters} />
                 <th className="px-4 py-3 text-right">Tranches</th>
-                <FilterTh label="Total Funded" col={fc.funded} rows={summaries} filters={finFilters} align="right" />
+                <FilterTh label="Total Funded" col={fc.funded} rows={searchedSummaries} filters={finFilters} align="right" />
                 <th className="px-4 py-3 text-right">Repaid Principal</th>
-                <FilterTh label="Active Remaining Principal" col={fc.active} rows={summaries} filters={finFilters} align="right" />
+                <FilterTh label="Active Remaining Principal" col={fc.active} rows={searchedSummaries} filters={finFilters} align="right" />
                 <th className="px-4 py-3 text-right">Total Accrued Profit</th>
                 <th className="px-4 py-3 text-right">Repaid Profit</th>
-                <FilterTh label="Net Unpaid Profit" col={fc.net} rows={summaries} filters={finFilters} align="right" />
+                <FilterTh label="Net Unpaid Profit" col={fc.net} rows={searchedSummaries} filters={finFilters} align="right" />
                 {canWrite && <th className="px-4 py-3 text-right">Actions</th>}
               </tr>
             </thead>
@@ -6789,20 +6965,29 @@ function IndividualFinancingTab({
             <ExportButtons onExcel={trExcel} onPdf={trPdf} count={visibleTranches.length} />
           </div>
         </div>
-        <FilterChipsBar cols={trCols} filters={trFilters} />
-        <MobileFilterBar cols={trCols} rows={tranches} filters={trFilters} />
+        <TableSearchBar value={trSearch} onChange={setTrSearch} placeholder="Search tranche ref, financier, amount, date…" shown={visibleTranches.length} total={tranches.length} />
+        <FilterChipsBar
+          cols={trCols}
+          filters={trFilters}
+          extras={searchChipFor(trSearch, () => setTrSearch(''))}
+          onClearAll={() => {
+            trFilters.clearAll();
+            setTrSearch('');
+          }}
+        />
+        <MobileFilterBar cols={trCols} rows={searchedTranches} filters={trFilters} />
         <div className="hidden overflow-x-auto md:block">
           <table className="min-w-full divide-y divide-slate-200 text-sm">
             <thead className="bg-slate-50 text-left text-xs font-semibold uppercase tracking-wide text-slate-500">
               <tr>
-                <FilterTh label="Financier" col={tc.financier} rows={tranches} filters={trFilters} />
-                <FilterTh label="Funding Date" col={tc.funding} rows={tranches} filters={trFilters} />
+                <FilterTh label="Financier" col={tc.financier} rows={searchedTranches} filters={trFilters} />
+                <FilterTh label="Funding Date" col={tc.funding} rows={searchedTranches} filters={trFilters} />
                 <th className="px-4 py-3 text-right">Elapsed Days</th>
                 <th className="px-4 py-3 text-right">Principal</th>
-                <FilterTh label="Remaining Principal" col={tc.remaining} rows={tranches} filters={trFilters} align="right" />
-                <FilterTh label="Rate %" col={tc.rate} rows={tranches} filters={trFilters} align="right" />
+                <FilterTh label="Remaining Principal" col={tc.remaining} rows={searchedTranches} filters={trFilters} align="right" />
+                <FilterTh label="Rate %" col={tc.rate} rows={searchedTranches} filters={trFilters} align="right" />
                 <th className="px-4 py-3 text-right">Accrued Profit</th>
-                <FilterTh label="Status" col={tc.status} rows={tranches} filters={trFilters} />
+                <FilterTh label="Status" col={tc.status} rows={searchedTranches} filters={trFilters} />
                 {canWrite && <th className="px-4 py-3 text-right">Actions</th>}
               </tr>
             </thead>
@@ -6955,7 +7140,7 @@ function IndividualFinancingTab({
               const ok = exportPDF({
                 title: 'Individual Financing — Repayments History',
                 company: companyName,
-                filters: [],
+                filters: histSearch.trim() ? [`Search: "${histSearch.trim()}"`] : [],
                 headers: ['Date', 'Financier', 'Tranche Ref', 'Type', 'Currency', 'Amount', 'Notes'],
                 rows: history.map((x) => [
                   x.repayment_date,
@@ -6976,6 +7161,7 @@ function IndividualFinancingTab({
             }}
           />
         </div>
+        <TableSearchBar value={histSearch} onChange={setHistSearch} placeholder="Search tranche ref, financier, amount, notes…" shown={history.length} total={historyAll.length} />
         <div className="max-h-80 overflow-auto">
           <table className="min-w-full divide-y divide-slate-200 text-sm">
             <thead className="sticky top-0 bg-slate-50 text-left text-xs font-semibold uppercase tracking-wide text-slate-500">
@@ -6989,7 +7175,7 @@ function IndividualFinancingTab({
             </thead>
             <tbody className="divide-y divide-slate-100">
               {history.length === 0 ? (
-                <EmptyRow colSpan={5} text="No repayments recorded yet." />
+                <EmptyRow colSpan={5} text={histSearch.trim() ? 'No repayments match your search.' : 'No repayments recorded yet.'} />
               ) : (
                 history.map((x) => {
                   const tr = x.tranche_id ? trancheById.get(x.tranche_id) : undefined;
