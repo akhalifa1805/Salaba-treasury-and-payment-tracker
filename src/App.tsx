@@ -9,7 +9,7 @@
  * Security note: all access control is ultimately enforced by Supabase RLS.
  * The role checks in this file only shape the UI (hide / disable write actions).
  */
-import { Fragment, useCallback, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { Fragment, createContext, useCallback, useContext, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { createPortal } from 'react-dom';
 import type { FormEvent, MouseEvent as ReactMouseEvent, ReactNode } from 'react';
 import { createClient } from '@supabase/supabase-js';
@@ -28,6 +28,7 @@ import {
   ChevronDown,
   ChevronRight,
   CircleDollarSign,
+  Contrast,
   Crown,
   FileSpreadsheet,
   FileText,
@@ -43,6 +44,7 @@ import {
   Lock,
   LockOpen,
   LogOut,
+  Palette,
   Pencil,
   Percent,
   PieChart,
@@ -109,6 +111,262 @@ function applyBrandHead() {
   setLink('icon');
   setLink('apple-touch-icon');
   if (!document.title || /vite|react app/i.test(document.title)) document.title = APP_NAME;
+}
+
+/* ------------------------------------------------------------------ */
+/* Themes (presentation layer only)                                    */
+/* Two themes share every component: "default" (the original look) and */
+/* "mono" (Monochrome Clean UI). The active theme is stored on          */
+/* <html data-theme="…"> and in localStorage; the mono theme remaps the */
+/* Tailwind v4 colour variables and adds shape rules for hook classes   */
+/* (th-*) via one injected <style>, so no extra CSS file is needed.     */
+/* ------------------------------------------------------------------ */
+
+type ThemeName = 'default' | 'mono';
+const THEME_STORAGE_KEY = 'salaba.theme';
+const THEME_STYLE_ID = 'salaba-theme-styles';
+const THEME_OPTIONS: { key: ThemeName; label: string; hint: string }[] = [
+  { key: 'default', label: 'Classic', hint: 'Default theme' },
+  { key: 'mono', label: 'Mono', hint: 'Monochrome Clean UI' },
+];
+
+/* Grayscale ramp used to neutralise the accent palettes in the mono theme. */
+const MONO_RAMP: Record<string, string> = {
+  '50': '#F5F5F7',
+  '100': '#EEEEF0',
+  '200': '#E5E7EB',
+  '300': '#D1D5DB',
+  '400': '#9CA3AF',
+  '500': '#111111',
+  '600': '#111111',
+  '700': '#000000',
+  '800': '#000000',
+  '900': '#000000',
+  '950': '#000000',
+};
+const MONO_SLATE: Record<string, string> = {
+  '50': '#F5F5F7',
+  '100': '#F3F4F6',
+  '200': '#E5E7EB',
+  '300': '#D1D5DB',
+  '400': '#9CA3AF',
+  '500': '#6B7280',
+  '600': '#4B5563',
+  '700': '#374151',
+  '800': '#111111',
+  '900': '#000000',
+  '950': '#000000',
+};
+/* Accent hues turned monochrome. Red is intentionally kept so overdue items and
+   liquidity shortfalls stay unmistakable. */
+const MONO_ACCENTS = ['emerald', 'green', 'teal', 'cyan', 'sky', 'blue', 'indigo', 'violet', 'purple', 'fuchsia', 'pink', 'rose', 'amber', 'yellow', 'orange', 'lime'];
+
+function buildMonoThemeCss(): string {
+  const vars: string[] = [];
+  for (const [k, v] of Object.entries(MONO_SLATE)) {
+    vars.push(`--color-slate-${k}:${v};`, `--color-gray-${k}:${v};`, `--color-zinc-${k}:${v};`);
+  }
+  for (const hue of MONO_ACCENTS) {
+    for (const [k, v] of Object.entries(MONO_RAMP)) vars.push(`--color-${hue}-${k}:${v};`);
+  }
+  const M = 'html[data-theme="mono"]';
+  return `
+${M}{color-scheme:light;${vars.join('')}
+--mono-bg:#F5F5F7;--mono-card:#FFFFFF;--mono-border:#E5E7EB;--mono-ink:#111111;--mono-sub:#6B7280;--mono-muted:#E5E7EB;
+--mono-shadow:0 1px 2px rgba(17,17,17,.04),0 6px 24px -8px rgba(17,17,17,.08);}
+${M} body{background:var(--mono-bg);color:var(--mono-ink);font-family:"Inter","SF Pro Text",-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,"Helvetica Neue",Arial,sans-serif;-webkit-font-smoothing:antialiased;}
+${M} ::selection{background:#111;color:#fff;}
+
+/* Floating pill navbar */
+${M} .th-header{background:transparent!important;border-color:transparent!important;backdrop-filter:none!important;-webkit-backdrop-filter:none!important;padding:10px 10px 0;}
+${M} .th-header-inner{background:rgba(255,255,255,.9);-webkit-backdrop-filter:blur(14px);backdrop-filter:blur(14px);border:1px solid var(--mono-border);border-radius:28px;box-shadow:var(--mono-shadow);}
+@media (min-width:1024px){${M} .th-header-inner{border-radius:9999px;padding-left:14px;padding-right:10px;}}
+@media (max-width:639px){${M} .th-header{padding:8px 8px 0;}${M} .th-header-inner{padding:12px;}${M} .th-brand{flex:1 1 0%;}${M} .th-company{flex-basis:100%;}}
+
+/* Section tabs -> pill segmented bar, active tab = black capsule */
+${M} .th-tabs{border:1px solid var(--mono-border)!important;background:#fff;border-radius:9999px;padding:4px!important;gap:4px;margin-left:0!important;margin-right:0!important;width:fit-content;max-width:100%;box-shadow:var(--mono-shadow);}
+${M} .th-tab{border-bottom:0!important;margin-bottom:0!important;border-radius:9999px;padding:8px 16px!important;color:var(--mono-sub)!important;}
+${M} .th-tab:hover{background:#F3F4F6;color:var(--mono-ink)!important;}
+${M} .th-tab[data-active="true"]{background:#111!important;color:#fff!important;}
+
+/* Segmented toggles (theme switcher, table view mode) */
+${M} .th-seg{border-radius:9999px!important;background:#F3F4F6!important;border-color:var(--mono-border)!important;}
+${M} .th-seg > button{border-radius:9999px!important;box-shadow:none!important;}
+${M} .th-seg > button[data-active="true"]{background:#111!important;color:#fff!important;}
+
+/* Cards, containers & bento KPI grid */
+${M} .rounded-2xl{border-radius:24px;}
+${M} .rounded-xl{border-radius:20px;}
+${M} div.rounded-lg{border-radius:14px;}
+${M} .rounded-2xl.bg-white,${M} .rounded-xl.bg-white,${M} .rounded-2xl.border,${M} .rounded-xl.border{border-color:var(--mono-border);box-shadow:var(--mono-shadow);}
+${M} .th-kpi-grid{gap:12px;}
+@media (min-width:1280px){${M} .th-kpi-grid{grid-template-columns:1.35fr 1fr 1fr;}}
+${M} .th-kpi{padding:22px 24px;}
+${M} .th-kpi .text-2xl{font-size:2.1rem;line-height:1.1;font-weight:800;letter-spacing:-.025em;}
+${M} .th-kpi-sm .text-lg{font-size:1.35rem;font-weight:800;letter-spacing:-.02em;}
+${M} .th-kpi-hero{background:#111!important;border-color:#111!important;}
+${M} .th-kpi-hero,${M} .th-kpi-hero *{color:#fff!important;}
+${M} .th-kpi-hero svg{opacity:.85;}
+
+/* Pill buttons, filters & badges */
+${M} button.rounded-lg,${M} button.rounded-md,${M} a.rounded-lg,${M} label.rounded-lg{border-radius:9999px;}
+${M} input.rounded-lg:not([type="checkbox"]):not([type="radio"]),${M} select.rounded-lg,${M} input.rounded-md:not([type="checkbox"]):not([type="radio"]),${M} select.rounded-md{border-radius:9999px;border-color:var(--mono-border);}
+${M} textarea.rounded-lg,${M} textarea.rounded-md{border-radius:16px;border-color:var(--mono-border);}
+${M} input:focus,${M} select:focus,${M} textarea:focus{border-color:#111!important;}
+${M} span.rounded,${M} span.rounded-md{border-radius:9999px;}
+
+/* Payment statuses */
+${M} .th-status{border-radius:9999px!important;box-shadow:none!important;border:1px solid transparent;}
+${M} .th-status-done{background:#111!important;color:#fff!important;border-color:#111;}
+${M} .th-status-pending{background:#fff!important;color:#111!important;border:1px dashed #111;}
+${M} .th-status-partial{background:#F3F4F6!important;color:#111!important;border:1px dashed #6B7280;}
+${M} .th-status-muted{background:var(--mono-muted)!important;color:#374151!important;}
+
+/* Tables: hairline grid, rounded hover rows, tabular numbers */
+${M} table{font-variant-numeric:tabular-nums;}
+${M} table thead{background:transparent!important;}
+${M} table thead th{color:var(--mono-sub);font-weight:600;letter-spacing:.05em;border-bottom:1px solid var(--mono-border);}
+${M} table tbody tr{background-color:transparent;}
+${M} table tbody tr:hover{background-color:transparent!important;}
+${M} table tbody tr:hover > td{background:#F6F6F7;}
+${M} table tbody tr:hover > td:first-child{border-top-left-radius:14px;border-bottom-left-radius:14px;}
+${M} table tbody tr:hover > td:last-child{border-top-right-radius:14px;border-bottom-right-radius:14px;}
+${M} .divide-slate-100 > :not(:last-child),${M} .divide-slate-200 > :not(:last-child){border-color:#F0F0F2;}
+
+/* Misc */
+${M} .shadow-2xl,${M} .shadow-xl{box-shadow:0 24px 60px -12px rgba(17,17,17,.25);}
+${M} footer{border-color:var(--mono-border);}
+`;
+}
+
+function readStoredTheme(): ThemeName {
+  try {
+    return typeof localStorage !== 'undefined' && localStorage.getItem(THEME_STORAGE_KEY) === 'mono' ? 'mono' : 'default';
+  } catch {
+    return 'default';
+  }
+}
+
+function applyThemeToDocument(theme: ThemeName) {
+  if (typeof document === 'undefined') return;
+  if (!document.getElementById(THEME_STYLE_ID)) {
+    const style = document.createElement('style');
+    style.id = THEME_STYLE_ID;
+    style.textContent = buildMonoThemeCss();
+    document.head.appendChild(style);
+  }
+  document.documentElement.setAttribute('data-theme', theme);
+}
+
+/* Tiny external store so every consumer re-renders together (and other tabs follow). */
+let activeTheme: ThemeName = readStoredTheme();
+const themeListeners = new Set<() => void>();
+applyThemeToDocument(activeTheme); // before first paint: no flash of the wrong theme
+
+function setActiveTheme(theme: ThemeName, persist = true) {
+  if (theme === activeTheme) return;
+  activeTheme = theme;
+  if (persist) {
+    try {
+      localStorage.setItem(THEME_STORAGE_KEY, theme);
+    } catch {
+      /* storage unavailable (private mode): theme still applies for this visit */
+    }
+  }
+  applyThemeToDocument(theme);
+  themeListeners.forEach((l) => l());
+}
+
+function subscribeTheme(listener: () => void) {
+  themeListeners.add(listener);
+  const onStorage = (e: StorageEvent) => {
+    if (e.key === THEME_STORAGE_KEY) setActiveTheme(e.newValue === 'mono' ? 'mono' : 'default', false);
+  };
+  window.addEventListener('storage', onStorage);
+  return () => {
+    themeListeners.delete(listener);
+    window.removeEventListener('storage', onStorage);
+  };
+}
+
+interface ThemeContextValue {
+  theme: ThemeName;
+  setTheme: (t: ThemeName) => void;
+  toggleTheme: () => void;
+}
+
+const ThemeContext = createContext<ThemeContextValue>({
+  theme: 'default',
+  setTheme: setActiveTheme,
+  toggleTheme: () => setActiveTheme(activeTheme === 'mono' ? 'default' : 'mono'),
+});
+
+function ThemeProvider({ children }: { children: ReactNode }) {
+  const theme = useSyncExternalStore(subscribeTheme, () => activeTheme, () => 'default' as ThemeName);
+  useEffect(() => applyThemeToDocument(theme), [theme]);
+  const value = useMemo<ThemeContextValue>(
+    () => ({
+      theme,
+      setTheme: (t) => setActiveTheme(t),
+      toggleTheme: () => setActiveTheme(theme === 'mono' ? 'default' : 'mono'),
+    }),
+    [theme],
+  );
+  return <ThemeContext.Provider value={value}>{children}</ThemeContext.Provider>;
+}
+
+function useTheme() {
+  return useContext(ThemeContext);
+}
+
+/** Header control (tablet/desktop): Classic / Mono segmented pill. */
+function ThemeSwitcher() {
+  const { theme, setTheme } = useTheme();
+  return (
+    <div
+      role="radiogroup"
+      aria-label="Theme"
+      className="th-seg hidden shrink-0 items-center rounded-lg border border-slate-200 bg-slate-100 p-0.5 sm:inline-flex"
+    >
+      {THEME_OPTIONS.map((o) => {
+        const active = theme === o.key;
+        return (
+          <button
+            key={o.key}
+            type="button"
+            role="radio"
+            aria-checked={active}
+            data-active={active}
+            title={o.hint}
+            onClick={() => setTheme(o.key)}
+            className={`inline-flex items-center gap-1.5 whitespace-nowrap rounded-md px-2.5 py-1.5 text-xs font-semibold transition ${
+              active ? 'bg-white text-emerald-700 shadow-sm ring-1 ring-slate-200' : 'text-slate-500 hover:text-slate-700'
+            }`}
+          >
+            {o.key === 'mono' ? <Contrast className="h-3.5 w-3.5" /> : <Palette className="h-3.5 w-3.5" />}
+            <span className="hidden md:inline">{o.label}</span>
+          </button>
+        );
+      })}
+    </div>
+  );
+}
+
+/** Header control (phones): one round button beside the title that flips the theme. */
+function ThemeToggleButton() {
+  const { theme, toggleTheme } = useTheme();
+  const next = THEME_OPTIONS.find((o) => o.key !== theme) ?? THEME_OPTIONS[0];
+  return (
+    <button
+      type="button"
+      onClick={toggleTheme}
+      title={`Switch to ${next.hint}`}
+      aria-label={`Switch to ${next.hint}`}
+      className="inline-flex shrink-0 items-center justify-center rounded-lg border border-slate-300 bg-white p-2.5 text-slate-700 shadow-sm transition hover:bg-slate-50 sm:hidden"
+    >
+      {theme === 'mono' ? <Palette className="h-4 w-4" /> : <Contrast className="h-4 w-4" />}
+    </button>
+  );
 }
 
 /* ------------------------------------------------------------------ */
@@ -871,7 +1129,9 @@ function StatusBadge({ status }: { status: PayableStatus }) {
     Unpaid: 'bg-slate-100 text-slate-700 ring-slate-500/20',
   };
   return (
-    <span className={`inline-flex items-center rounded-full px-2 py-0.5 text-xs font-semibold ring-1 ring-inset ${styles[status]}`}>
+    <span
+      className={`th-status ${status === 'Paid' ? 'th-status-done' : status === 'Partial' ? 'th-status-partial' : 'th-status-pending'} inline-flex items-center rounded-full px-2 py-0.5 text-xs font-semibold ring-1 ring-inset ${styles[status]}`}
+    >
       {status}
     </span>
   );
@@ -880,7 +1140,7 @@ function StatusBadge({ status }: { status: PayableStatus }) {
 function CountdownBadge({ dueDate, status }: { dueDate: string; status: PayableStatus }) {
   if (status === 'Paid') {
     return (
-      <span className="inline-flex items-center gap-1 rounded-full bg-slate-100 px-2 py-0.5 text-xs font-semibold text-slate-500">
+      <span className="th-status th-status-muted inline-flex items-center gap-1 rounded-full bg-slate-100 px-2 py-0.5 text-xs font-semibold text-slate-500">
         <Check className="h-3 w-3" /> Settled
       </span>
     );
@@ -942,6 +1202,14 @@ function Footer() {
 /* ------------------------------------------------------------------ */
 
 export default function App() {
+  return (
+    <ThemeProvider>
+      <AppShell />
+    </ThemeProvider>
+  );
+}
+
+function AppShell() {
   const [session, setSession] = useState<Session | null>(null);
   const [authReady, setAuthReady] = useState(false);
 
@@ -1439,9 +1707,9 @@ function Dashboard({
   return (
     <div className="flex min-h-screen flex-col bg-slate-50 text-slate-800">
       {/* Header */}
-      <header className="sticky top-0 z-30 border-b border-slate-200 bg-white/90 backdrop-blur">
-        <div className="flex w-full flex-wrap items-center justify-between gap-3 px-4 py-3 sm:px-6">
-          <div className="flex min-w-0 items-center gap-3">
+      <header className="th-header sticky top-0 z-30 border-b border-slate-200 bg-white/90 backdrop-blur">
+        <div className="th-header-inner flex w-full flex-wrap items-center justify-between gap-3 px-4 py-3 sm:px-6">
+          <div className="th-brand flex min-w-0 items-center gap-3">
             <BrandLogo className="h-9 w-auto shrink-0 sm:h-10" />
             <div className="min-w-0">
               <h1 className="truncate text-sm font-bold leading-tight text-slate-800 sm:text-base">Salaba Treasury &amp; Payments Tracker</h1>
@@ -1456,8 +1724,10 @@ function Dashboard({
             </div>
           </div>
 
+          <ThemeToggleButton />
+
           <div className="flex w-full flex-wrap items-center gap-2 sm:w-auto">
-            <div className="relative min-w-0 flex-1 sm:w-64 sm:flex-none">
+            <div className="th-company relative min-w-0 flex-1 sm:w-64 sm:flex-none">
               <Building2 className="pointer-events-none absolute left-2.5 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
               <select
                 className={`${inputCls} appearance-none pl-8 pr-8`}
@@ -1489,6 +1759,8 @@ function Dashboard({
                 <span className="sm:hidden">Charts</span>
               </button>
             )}
+
+            <ThemeSwitcher />
 
             <button type="button" className={btnSecondary} onClick={() => void loadData()} title="Refresh">
               <RefreshCw className={`h-4 w-4 ${loading ? 'animate-spin' : ''}`} />
@@ -1547,7 +1819,7 @@ function Dashboard({
               payeeName={payeeNameMap}
             />
 
-            <div className="-mx-4 mb-4 mt-6 flex gap-1 overflow-x-auto whitespace-nowrap border-b border-slate-200 px-4 [scrollbar-width:none] sm:mx-0 sm:px-0">
+            <div className="th-tabs -mx-4 mb-4 mt-6 flex gap-1 overflow-x-auto whitespace-nowrap border-b border-slate-200 px-4 [scrollbar-width:none] sm:mx-0 sm:px-0">
               <TabButton active={tab === 'payables'} onClick={() => setTab('payables')} icon={<Wallet className="h-4 w-4" />}>
                 All Payments &amp; Bank Repayments
               </TabButton>
@@ -1662,7 +1934,9 @@ function TabButton({
     <button
       type="button"
       onClick={onClick}
-      className={`-mb-px inline-flex shrink-0 items-center gap-2 whitespace-nowrap border-b-2 px-4 py-3 text-sm sm:py-2.5 font-semibold transition ${
+      data-active={active}
+      aria-current={active ? 'page' : undefined}
+      className={`th-tab -mb-px inline-flex shrink-0 items-center gap-2 whitespace-nowrap border-b-2 px-4 py-3 text-sm sm:py-2.5 font-semibold transition ${
         active ? 'border-emerald-600 text-emerald-700' : 'border-transparent text-slate-500 hover:text-slate-700'
       }`}
     >
@@ -1715,8 +1989,8 @@ function KpiBar({
   const utilColor = utilizationPct >= 90 ? 'bg-red-500' : utilizationPct >= 70 ? 'bg-amber-500' : 'bg-emerald-500';
   return (
     <div className="space-y-3">
-    <div className="grid gap-4 md:grid-cols-3">
-      <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
+    <div className="th-kpi-grid grid gap-4 md:grid-cols-3">
+      <div className="th-kpi rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
         <div className="flex items-center justify-between">
           <p className="text-xs font-semibold uppercase tracking-wide text-slate-500">Available Credit Facilities</p>
           <Landmark className="h-5 w-5 text-emerald-600" />
@@ -1733,7 +2007,7 @@ function KpiBar({
         )}
       </div>
 
-      <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
+      <div className="th-kpi rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
         <div className="flex items-center justify-between">
           <p className="text-xs font-semibold uppercase tracking-wide text-slate-500">Payables Due ≤ 30 Days</p>
           <CalendarClock className="h-5 w-5 text-amber-500" />
@@ -1746,8 +2020,8 @@ function KpiBar({
       </div>
 
       <div
-        className={`rounded-2xl border p-5 shadow-sm ${
-          surplus ? 'border-emerald-200 bg-emerald-50' : 'border-red-200 bg-red-50'
+        className={`th-kpi rounded-2xl border p-5 shadow-sm ${
+          surplus ? 'th-kpi-hero border-emerald-200 bg-emerald-50' : 'border-red-200 bg-red-50'
         }`}
       >
         <div className="flex items-center justify-between">
@@ -1767,7 +2041,7 @@ function KpiBar({
     </div>
 
     {/* Secondary executive KPIs */}
-    <div className="grid grid-cols-1 gap-3 sm:grid-cols-3 xl:grid-cols-5">
+    <div className="th-kpi-sm grid grid-cols-1 gap-3 sm:grid-cols-3 xl:grid-cols-5">
       <div className="rounded-xl border border-slate-200 bg-white px-4 py-3 shadow-sm">
         <div className="flex items-center justify-between">
           <p className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">Facility Utilization</p>
@@ -2209,7 +2483,7 @@ function ViewModeToggle({ mode, onChange }: { mode: PaymentsViewMode; onChange: 
     { key: 'detailed', label: 'Detailed View', icon: <Table2 className="h-3.5 w-3.5" />, hint: 'Full accounting view (all columns)' },
   ];
   return (
-    <div role="group" aria-label="Table view mode" className="hidden items-center rounded-lg border border-slate-200 bg-slate-100 p-0.5 md:inline-flex">
+    <div role="group" aria-label="Table view mode" className="th-seg hidden items-center rounded-lg border border-slate-200 bg-slate-100 p-0.5 md:inline-flex">
       {opts.map((o) => {
         const active = mode === o.key;
         return (
@@ -2217,6 +2491,7 @@ function ViewModeToggle({ mode, onChange }: { mode: PaymentsViewMode; onChange: 
             key={o.key}
             type="button"
             aria-pressed={active}
+            data-active={active}
             title={o.hint}
             onClick={() => onChange(o.key)}
             className={`inline-flex items-center gap-1.5 whitespace-nowrap rounded-md px-3 py-1.5 text-xs font-semibold transition ${
@@ -7469,11 +7744,11 @@ function FacilitiesTab({
 
 function TrancheStatusBadge({ status }: { status: TrancheStatus }) {
   return status === 'settled' ? (
-    <span className="inline-flex items-center gap-1 whitespace-nowrap rounded-full bg-emerald-100 px-2 py-0.5 text-xs font-semibold text-emerald-700">
+    <span className="th-status th-status-done inline-flex items-center gap-1 whitespace-nowrap rounded-full bg-emerald-100 px-2 py-0.5 text-xs font-semibold text-emerald-700">
       <CheckCircle2 className="h-3 w-3" /> Settled
     </span>
   ) : (
-    <span className="inline-flex items-center gap-1 whitespace-nowrap rounded-full bg-amber-100 px-2 py-0.5 text-xs font-semibold text-amber-700">
+    <span className="th-status th-status-pending inline-flex items-center gap-1 whitespace-nowrap rounded-full bg-amber-100 px-2 py-0.5 text-xs font-semibold text-amber-700">
       <CalendarClock className="h-3 w-3" /> Active
     </span>
   );
