@@ -9,7 +9,7 @@
  * Security note: all access control is ultimately enforced by Supabase RLS.
  * The role checks in this file only shape the UI (hide / disable write actions).
  */
-import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Fragment, useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import type { FormEvent, MouseEvent as ReactMouseEvent, ReactNode } from 'react';
 import { createClient } from '@supabase/supabase-js';
@@ -188,6 +188,22 @@ interface Drawdown {
   duration_days: number | null;
   notes: string;
   created_by: string | null;
+  /** Bank reference number of the financing (facility_drawdowns.bank_reference_no). */
+  bank_reference_no: string;
+}
+
+/** A vendor transfer paid out of a bank drawdown (table drawdown_vendor_transfers). */
+interface VendorTransfer {
+  id: string;
+  drawdown_id: string;
+  company_id: string;
+  vendor_id: string | null;
+  vendor_name: string;
+  payable_id: string | null;
+  transfer_reference_no: string;
+  transfer_amount: number;
+  transfer_date: string | null;
+  notes: string;
 }
 
 type Notify = (message: string, kind?: 'success' | 'error') => void;
@@ -334,6 +350,19 @@ const mapDrawdown = (r: Row): Drawdown => ({
   duration_days: r.duration_days === null || r.duration_days === undefined || r.duration_days === '' ? null : num(r.duration_days),
   notes: str(r.notes),
   created_by: strOrNull(r.created_by),
+  bank_reference_no: str(r.bank_reference_no).trim(),
+});
+const mapVendorTransfer = (r: Row): VendorTransfer => ({
+  id: str(r.id),
+  drawdown_id: str(r.drawdown_id),
+  company_id: str(r.company_id),
+  vendor_id: strOrNull(r.vendor_id),
+  vendor_name: str(r.vendor_name),
+  payable_id: strOrNull(r.payable_id),
+  transfer_reference_no: str(r.transfer_reference_no),
+  transfer_amount: num(r.transfer_amount),
+  transfer_date: strOrNull(r.transfer_date) ? str(r.transfer_date).slice(0, 10) : null,
+  notes: str(r.notes),
 });
 
 /* ------------------------------------------------------------------ */
@@ -1045,6 +1074,7 @@ function Dashboard({
   const [payables, setPayables] = useState<Payable[]>([]);
   const [facilities, setFacilities] = useState<Facility[]>([]);
   const [drawdowns, setDrawdowns] = useState<Drawdown[]>([]);
+  const [vendorTransfers, setVendorTransfers] = useState<VendorTransfer[]>([]);
   const [financiers, setFinanciers] = useState<IndividualFinancier[]>([]);
   const [tranches, setTranches] = useState<FundingTranche[]>([]);
   const [indRepayments, setIndRepayments] = useState<IndividualRepayment[]>([]);
@@ -1103,13 +1133,14 @@ function Dashboard({
       setPayables([]);
       setFacilities([]);
       setDrawdowns([]);
+      setVendorTransfers([]);
       setFinanciers([]);
       setTranches([]);
       setIndRepayments([]);
       return;
     }
     setLoading(true);
-    const [pe, ca, pa, fa, dd, fi, tr, ir] = await Promise.all([
+    const [pe, ca, pa, fa, dd, fi, tr, ir, vt] = await Promise.all([
       supabase.from('payees').select('*').eq('company_id', companyId).order('name'),
       supabase.from('payment_categories').select('*').eq('company_id', companyId).order('name'),
       supabase.from('payables').select('*').eq('company_id', companyId).order('due_date', { ascending: true }),
@@ -1118,7 +1149,11 @@ function Dashboard({
       supabase.from('individual_financiers').select('*').eq('company_id', companyId).order('name'),
       supabase.from('individual_funding_tranches').select('*').eq('company_id', companyId).order('funding_date', { ascending: true }),
       supabase.from('individual_repayments').select('*').eq('company_id', companyId).order('repayment_date', { ascending: true }),
+      supabase.from('drawdown_vendor_transfers').select('*').eq('company_id', companyId).order('created_at', { ascending: true }),
     ]);
+    if (vt.error && !/does not exist|schema cache/i.test(vt.error.message)) {
+      notify(`Failed to load vendor transfers: ${vt.error.message}`, 'error');
+    }
     const firstError = [pe.error, ca.error, pa.error, fa.error, dd.error].find((e) => e);
     if (firstError) notify(`Failed to load data: ${firstError.message}`, 'error');
     const indError = [fi.error, tr.error, ir.error].find((e) => e);
@@ -1128,6 +1163,7 @@ function Dashboard({
     setPayables(((pa.data ?? []) as Row[]).map(mapPayable));
     setFacilities(((fa.data ?? []) as Row[]).map(mapFacility));
     setDrawdowns(((dd.data ?? []) as Row[]).map(mapDrawdown));
+    setVendorTransfers(((vt.data ?? []) as Row[]).map(mapVendorTransfer));
     setFinanciers(((fi.data ?? []) as Row[]).map(mapFinancier));
     setTranches(((tr.data ?? []) as Row[]).map(mapTranche));
     setIndRepayments(((ir.data ?? []) as Row[]).map(mapIndividualRepayment));
@@ -1363,6 +1399,7 @@ function Dashboard({
                 canWrite={canWrite}
                 facilities={facilities}
                 drawdowns={drawdowns}
+                vendorTransfers={vendorTransfers}
                 payables={payables}
                 payees={payees}
                 categories={categories}
@@ -3760,6 +3797,7 @@ function PayablesTab({
         countdownText(p.due_date, p.status),
         p.is_recurring ? 'recurring' : '',
         dd?.notes,
+        dd?.bank_reference_no,
         dd?.principal_amount,
         dd?.repayment_amount,
       ];
@@ -5046,11 +5084,6 @@ const parseDrawdownNotes = (notes: string): { ref: string; text: string } => {
   const m = notes.match(BANK_REF_RE);
   return m ? { ref: m[1].trim(), text: notes.slice(m[0].length).trim() } : { ref: '', text: notes.trim() };
 };
-const composeDrawdownNotes = (ref: string, text: string): string => {
-  const r = ref.replace(/[[\]]/g, '').trim();
-  const t = text.trim();
-  return r ? `[Bank Ref: ${r}]${t ? ` ${t}` : ''}` : t;
-};
 
 function BankRefBadge({ refNo }: { refNo: string }) {
   if (!refNo) return null;
@@ -5059,6 +5092,509 @@ function BankRefBadge({ refNo }: { refNo: string }) {
       <Hash className="h-3 w-3 shrink-0" />
       <span className="truncate">{refNo}</span>
     </span>
+  );
+}
+
+/* ------------------------------------------------------------------ */
+/* Vendor transfers funded from a drawdown                              */
+/* ------------------------------------------------------------------ */
+
+/** Bank reference of a drawdown: the dedicated column first, else the legacy "[Bank Ref: X]" notes prefix. */
+const drawdownBankRef = (d: Drawdown): string => d.bank_reference_no || parseDrawdownNotes(d.notes).ref;
+/** Drawdown notes without the legacy bank-ref prefix. */
+const drawdownNoteText = (d: Drawdown): string => parseDrawdownNotes(d.notes).text;
+
+/**
+ * Optional audit log of payments applied to payables by vendor transfers.
+ * Column names are kept in one place so they can be matched to the real
+ * payable_transactions table. If the table does not exist the log is skipped
+ * silently; the payable itself (paid_amount / status) is always updated.
+ */
+const PAYABLE_TX_TABLE = 'payable_transactions';
+const buildPayableTx = (p: {
+  payable_id: string;
+  company_id: string;
+  amount: number;
+  date: string;
+  reference: string;
+  notes: string;
+  userId: string;
+}): Row => ({
+  payable_id: p.payable_id,
+  company_id: p.company_id,
+  amount: p.amount,
+  transaction_date: p.date,
+  reference_no: p.reference || null,
+  notes: p.notes,
+  created_by: p.userId,
+});
+const isMissingTableError = (e: { message?: string; code?: string } | null): boolean =>
+  !!e && (e.code === '42P01' || e.code === 'PGRST205' || /does not exist|schema cache/i.test(e.message ?? ''));
+
+interface TransferDraft {
+  key: string;
+  id: string | null;
+  vendor_id: string | null;
+  vendor_name: string;
+  transfer_reference_no: string;
+  transfer_amount: string;
+  transfer_date: string;
+  payable_id: string | null;
+  notes: string;
+}
+
+let transferDraftSeq = 0;
+const newDraftKey = () => `vt-${Date.now().toString(36)}-${(transferDraftSeq++).toString(36)}`;
+const draftFromTransfer = (t: VendorTransfer): TransferDraft => ({
+  key: newDraftKey(),
+  id: t.id,
+  vendor_id: t.vendor_id,
+  vendor_name: t.vendor_name,
+  transfer_reference_no: t.transfer_reference_no,
+  transfer_amount: String(t.transfer_amount),
+  transfer_date: t.transfer_date ?? '',
+  payable_id: t.payable_id,
+  notes: t.notes,
+});
+const isBlankDraft = (d: TransferDraft): boolean =>
+  !d.vendor_name.trim() && !d.transfer_reference_no.trim() && num(d.transfer_amount) <= 0 && !d.payable_id;
+const sumDrafts = (drafts: TransferDraft[]): number => round2(drafts.reduce((s, d) => s + Math.max(0, num(d.transfer_amount)), 0));
+
+/** Amount applied to each payable by a set of transfers. */
+const appliedByPayable = (rows: { payable_id: string | null; amount: number }[]): Map<string, number> => {
+  const m = new Map<string, number>();
+  for (const r of rows) if (r.payable_id && r.amount > 0) m.set(r.payable_id, round2((m.get(r.payable_id) ?? 0) + r.amount));
+  return m;
+};
+
+/** Returns an error message, or null when the drafts can be saved. */
+function validateTransferDrafts(drafts: TransferDraft[], existing: VendorTransfer[], payables: Payable[], currency: Currency | undefined): string | null {
+  const rows = drafts.filter((d) => !isBlankDraft(d));
+  for (const [i, d] of rows.entries()) {
+    if (!d.vendor_name.trim()) return `Vendor transfer #${i + 1}: vendor name is required.`;
+    if (!(num(d.transfer_amount) > 0)) return `Vendor transfer #${i + 1}: amount must be greater than zero.`;
+  }
+  const before = appliedByPayable(existing.map((t) => ({ payable_id: t.payable_id, amount: t.transfer_amount })));
+  const after = appliedByPayable(rows.map((d) => ({ payable_id: d.payable_id, amount: round2(num(d.transfer_amount)) })));
+  for (const [pid, amt] of after) {
+    const p = payables.find((x) => x.id === pid);
+    if (!p) continue;
+    const delta = round2(amt - (before.get(pid) ?? 0));
+    const outstanding = round2(p.total_amount - p.paid_amount);
+    if (delta > outstanding + 0.005) {
+      return `Transfers linked to "${p.description || 'payable'}" (${fmtMoney(amt, currency ?? p.currency)}) exceed its outstanding balance (${fmtMoney(
+        outstanding + (before.get(pid) ?? 0),
+        p.currency,
+      )}).`;
+    }
+  }
+  return null;
+}
+
+/**
+ * Applies the change in linked-transfer amounts to payables (paid_amount + status)
+ * and writes an optional audit row to payable_transactions. Returns warnings.
+ */
+async function applyTransferPayments(opts: {
+  before: { payable_id: string | null; amount: number }[];
+  after: { payable_id: string | null; amount: number; date: string; reference: string }[];
+  payables: Payable[];
+  userId: string;
+  note: string;
+}): Promise<string[]> {
+  const warnings: string[] = [];
+  const before = appliedByPayable(opts.before);
+  const after = appliedByPayable(opts.after);
+  const ids = new Set([...before.keys(), ...after.keys()]);
+  let logMissing = false;
+  for (const pid of ids) {
+    const delta = round2((after.get(pid) ?? 0) - (before.get(pid) ?? 0));
+    if (Math.abs(delta) < 0.005) continue;
+    const p = opts.payables.find((x) => x.id === pid);
+    if (!p) {
+      warnings.push('A linked payable no longer exists; its payment was not updated.');
+      continue;
+    }
+    const newPaid = round2(Math.min(p.total_amount, Math.max(0, p.paid_amount + delta)));
+    const { error } = await supabase.from('payables').update({ paid_amount: newPaid, status: computeStatus(p.total_amount, newPaid) }).eq('id', pid);
+    if (error) {
+      warnings.push(`Could not update payable "${p.description || pid}": ${error.message}`);
+      continue;
+    }
+    if (logMissing) continue;
+    const src = opts.after.find((a) => a.payable_id === pid);
+    const { error: txErr } = await supabase.from(PAYABLE_TX_TABLE).insert(
+      buildPayableTx({
+        payable_id: pid,
+        company_id: p.company_id,
+        amount: delta,
+        date: src?.date || todayISO(),
+        reference: src?.reference ?? '',
+        notes: delta < 0 ? `Reversal: ${opts.note}` : opts.note,
+        userId: opts.userId,
+      }),
+    );
+    if (txErr) {
+      if (isMissingTableError(txErr)) logMissing = true;
+      else warnings.push(`Payment applied, but the transaction log could not be written: ${txErr.message}`);
+    }
+  }
+  return warnings;
+}
+
+/** Saves the transfer rows of one drawdown (insert / update / delete) and settles linked payables. */
+async function syncVendorTransfers(opts: {
+  drawdownId: string;
+  companyId: string;
+  drafts: TransferDraft[];
+  existing: VendorTransfer[];
+  payables: Payable[];
+  payees: NamedItem[];
+  userId: string;
+  defaultDate: string;
+  bankRef: string;
+}): Promise<string[]> {
+  const rows = opts.drafts.filter((d) => !isBlankDraft(d));
+  const keep = new Set(rows.map((d) => d.id).filter((x): x is string => !!x));
+  const removed = opts.existing.filter((t) => !keep.has(t.id));
+  if (removed.length) {
+    const { error } = await supabase.from('drawdown_vendor_transfers').delete().in('id', removed.map((t) => t.id));
+    if (error) throw error;
+  }
+  const payeeByName = new Map(opts.payees.map((p) => [p.name.trim().toLowerCase(), p.id]));
+  const payloadOf = (d: TransferDraft): Row => ({
+    drawdown_id: opts.drawdownId,
+    company_id: opts.companyId,
+    vendor_id: d.vendor_id ?? payeeByName.get(d.vendor_name.trim().toLowerCase()) ?? null,
+    vendor_name: d.vendor_name.trim(),
+    payable_id: d.payable_id,
+    transfer_reference_no: d.transfer_reference_no.trim() || null,
+    transfer_amount: round2(num(d.transfer_amount)),
+    transfer_date: d.transfer_date || null,
+    notes: d.notes.trim() || null,
+  });
+  for (const d of rows.filter((x) => x.id)) {
+    const { error } = await supabase.from('drawdown_vendor_transfers').update(payloadOf(d)).eq('id', d.id as string);
+    if (error) throw error;
+  }
+  const inserts = rows.filter((x) => !x.id).map(payloadOf);
+  if (inserts.length) {
+    const { error } = await supabase.from('drawdown_vendor_transfers').insert(inserts);
+    if (error) throw error;
+  }
+  return applyTransferPayments({
+    before: opts.existing.map((t) => ({ payable_id: t.payable_id, amount: t.transfer_amount })),
+    after: rows.map((d) => ({
+      payable_id: d.payable_id,
+      amount: round2(num(d.transfer_amount)),
+      date: d.transfer_date || opts.defaultDate,
+      reference: d.transfer_reference_no.trim(),
+    })),
+    payables: opts.payables,
+    userId: opts.userId,
+    note: `Vendor transfer funded by bank drawdown${opts.bankRef ? ` (Bank Ref: ${opts.bankRef})` : ''}`,
+  });
+}
+
+/** Editable list of vendor transfers inside the drawdown form / edit modal. */
+function VendorTransfersEditor({
+  drafts,
+  setDrafts,
+  principal,
+  currency,
+  payees,
+  payables,
+  existing,
+  defaultDate,
+}: {
+  drafts: TransferDraft[];
+  setDrafts: (fn: (prev: TransferDraft[]) => TransferDraft[]) => void;
+  principal: number;
+  currency: Currency | undefined;
+  payees: NamedItem[];
+  payables: Payable[];
+  existing: VendorTransfer[];
+  defaultDate: string;
+}) {
+  const listId = useId();
+  const total = sumDrafts(drafts);
+  const unallocated = round2(principal - total);
+  const over = principal > 0 && total > principal + 0.005;
+  const pct = principal > 0 ? Math.min(100, (total / principal) * 100) : 0;
+  const alreadyApplied = useMemo(
+    () => appliedByPayable(existing.map((t) => ({ payable_id: t.payable_id, amount: t.transfer_amount }))),
+    [existing],
+  );
+  const payeeByName = useMemo(() => new Map(payees.map((p) => [p.name.trim().toLowerCase(), p])), [payees]);
+
+  const patch = (key: string, fn: (d: TransferDraft) => TransferDraft) => setDrafts((prev) => prev.map((d) => (d.key === key ? fn(d) : d)));
+  const add = () =>
+    setDrafts((prev) => [
+      ...prev,
+      {
+        key: newDraftKey(),
+        id: null,
+        vendor_id: null,
+        vendor_name: '',
+        transfer_reference_no: '',
+        transfer_amount: String(Math.max(0, round2(principal - sumDrafts(prev)))),
+        transfer_date: defaultDate,
+        payable_id: null,
+        notes: '',
+      },
+    ]);
+  const outstandingOf = (p: Payable) => round2(p.total_amount - p.paid_amount + (alreadyApplied.get(p.id) ?? 0));
+
+  return (
+    <div className="rounded-xl border border-slate-200 bg-slate-50/60 p-3">
+      <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+        <p className="flex items-center gap-2 text-xs font-bold uppercase tracking-wide text-slate-600">
+          <Users className="h-4 w-4 text-emerald-600" /> Vendor Transfers (funded from this drawdown)
+          {drafts.length > 0 && <span className="rounded-full bg-slate-200 px-2 py-0.5 text-[11px] text-slate-600">{drafts.length}</span>}
+        </p>
+        <button type="button" className={`${btnSecondary} px-3 py-1.5 text-xs`} onClick={add}>
+          <Plus className="h-3.5 w-3.5" /> Add Vendor Transfer
+        </button>
+      </div>
+      <datalist id={listId}>
+        {payees.map((p) => (
+          <option key={p.id} value={p.name} />
+        ))}
+      </datalist>
+
+      {drafts.length === 0 ? (
+        <p className="py-2 text-xs text-slate-400">No vendor transfers. Use “Add Vendor Transfer” to record where this financing was paid out.</p>
+      ) : (
+        <div className="space-y-2">
+          {drafts.map((d, i) => {
+            const options = payables.filter(
+              (p) =>
+                !p.is_bank_repayment &&
+                !!d.vendor_id &&
+                p.payee_id === d.vendor_id &&
+                (!currency || p.currency === currency) &&
+                (p.id === d.payable_id || outstandingOf(p) > 0.005),
+            );
+            const linked = d.payable_id ? payables.find((p) => p.id === d.payable_id) : undefined;
+            return (
+              <div
+                key={d.key}
+                className="grid grid-cols-1 items-end gap-2 rounded-lg border border-slate-200 bg-white p-2 sm:grid-cols-2 lg:grid-cols-[minmax(0,2fr)_minmax(0,1.3fr)_minmax(0,1.2fr)_minmax(0,1.1fr)_minmax(0,2fr)_auto]"
+              >
+                <div>
+                  <label className={labelCls}>#{i + 1} Vendor</label>
+                  <input
+                    className={inputCls}
+                    list={listId}
+                    value={d.vendor_name}
+                    placeholder="Search or type a new vendor"
+                    onChange={(e) => {
+                      const v = e.target.value;
+                      const match = payeeByName.get(v.trim().toLowerCase());
+                      patch(d.key, (x) => {
+                        const vendorId = match?.id ?? null;
+                        const keepPayable = x.payable_id && vendorId && payables.find((p) => p.id === x.payable_id)?.payee_id === vendorId;
+                        return { ...x, vendor_name: v, vendor_id: vendorId, payable_id: keepPayable ? x.payable_id : null };
+                      });
+                    }}
+                  />
+                  {d.vendor_name.trim() && !d.vendor_id && <p className="mt-0.5 text-[11px] text-sky-700">New vendor name (not in the payees list)</p>}
+                </div>
+                <div>
+                  <label className={labelCls}>Transfer Ref #</label>
+                  <input
+                    className={inputCls}
+                    value={d.transfer_reference_no}
+                    placeholder="e.g. SWIFT / TRF no."
+                    onChange={(e) => patch(d.key, (x) => ({ ...x, transfer_reference_no: e.target.value }))}
+                  />
+                </div>
+                <div>
+                  <label className={labelCls}>Amount{currency ? ` (${currency})` : ''}</label>
+                  <input
+                    type="number"
+                    min="0"
+                    step="0.01"
+                    className={inputCls}
+                    value={d.transfer_amount}
+                    onChange={(e) => patch(d.key, (x) => ({ ...x, transfer_amount: e.target.value }))}
+                  />
+                </div>
+                <div>
+                  <label className={labelCls}>Transfer Date</label>
+                  <input type="date" className={inputCls} value={d.transfer_date} onChange={(e) => patch(d.key, (x) => ({ ...x, transfer_date: e.target.value }))} />
+                </div>
+                <div>
+                  <label className={labelCls}>Link to Payable (optional)</label>
+                  <select
+                    className={inputCls}
+                    value={d.payable_id ?? ''}
+                    disabled={!d.vendor_id}
+                    onChange={(e) => {
+                      const pid = e.target.value || null;
+                      const p = pid ? payables.find((x) => x.id === pid) : undefined;
+                      patch(d.key, (x) => ({
+                        ...x,
+                        payable_id: pid,
+                        transfer_amount: p && num(x.transfer_amount) <= 0 ? String(outstandingOf(p)) : x.transfer_amount,
+                      }));
+                    }}
+                  >
+                    <option value="">{d.vendor_id ? (options.length ? '— Not linked —' : '— No open payables —') : '— Select a listed vendor —'}</option>
+                    {options.map((p) => (
+                      <option key={p.id} value={p.id}>
+                        {fmtDate(p.due_date)} · {p.description || 'Payable'} · due {fmtMoney(outstandingOf(p), p.currency)}
+                      </option>
+                    ))}
+                  </select>
+                  {linked && <p className="mt-0.5 text-[11px] text-emerald-700">Will be recorded as a payment on this payable when saved.</p>}
+                </div>
+                <div className="flex justify-end">
+                  <button
+                    type="button"
+                    className={btnDangerGhost}
+                    title="Remove this transfer"
+                    onClick={() => setDrafts((prev) => prev.filter((x) => x.key !== d.key))}
+                  >
+                    <Trash2 className="h-4 w-4" />
+                  </button>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      )}
+
+      <div
+        className={`mt-2 rounded-lg border px-3 py-2 text-xs ${
+          over ? 'border-red-200 bg-red-50 text-red-700' : 'border-emerald-100 bg-emerald-50/70 text-emerald-800'
+        }`}
+      >
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <span className="font-semibold">
+            Transferred to vendors: {fmtMoney(total, currency)} / {fmtMoney(principal, currency)}
+          </span>
+          <span>
+            {over ? (
+              <span className="inline-flex items-center gap-1 font-semibold">
+                <AlertTriangle className="h-3.5 w-3.5" /> Exceeds the financing by {fmtMoney(-unallocated, currency)}
+              </span>
+            ) : (
+              <>Unallocated: {fmtMoney(unallocated, currency)}</>
+            )}
+          </span>
+        </div>
+        <div className="mt-1 h-1.5 w-full overflow-hidden rounded-full bg-white/80">
+          <div className={`h-full rounded-full ${over ? 'bg-red-500' : 'bg-emerald-500'}`} style={{ width: `${pct}%` }} />
+        </div>
+      </div>
+    </div>
+  );
+}
+
+/** First vendor + "+N transfers" chip; the chip opens the full list. */
+function VendorTransferCell({ transfers, onOpen }: { transfers: VendorTransfer[]; onOpen: () => void }) {
+  if (transfers.length === 0) return <span className="text-slate-300">—</span>;
+  const first = transfers[0];
+  return (
+    <div className="max-w-[200px]">
+      <p className="truncate font-medium text-slate-700" title={first.vendor_name}>
+        {first.vendor_name}
+      </p>
+      <div className="mt-0.5 flex flex-wrap items-center gap-1">
+        {first.transfer_reference_no && <span className="truncate text-[11px] text-slate-500">#{first.transfer_reference_no}</span>}
+        {transfers.length > 1 ? (
+          <button
+            type="button"
+            onClick={onOpen}
+            className="rounded-full bg-emerald-100 px-2 py-0.5 text-[11px] font-semibold text-emerald-700 hover:bg-emerald-200"
+            title="Show all vendor transfers"
+          >
+            +{transfers.length - 1} {transfers.length - 1 === 1 ? 'transfer' : 'transfers'}
+          </button>
+        ) : (
+          <button type="button" onClick={onOpen} className="text-[11px] font-semibold text-emerald-700 hover:underline" title="Show transfer details">
+            details
+          </button>
+        )}
+      </div>
+    </div>
+  );
+}
+
+function VendorTransfersModal({
+  drawdown,
+  lender,
+  currency,
+  transfers,
+  payables,
+  onClose,
+}: {
+  drawdown: Drawdown;
+  lender: string;
+  currency: Currency | undefined;
+  transfers: VendorTransfer[];
+  payables: Payable[];
+  onClose: () => void;
+}) {
+  const total = round2(transfers.reduce((s, t) => s + t.transfer_amount, 0));
+  const ref = drawdownBankRef(drawdown);
+  return (
+    <Modal title="Vendor Transfers" icon={<Users className="h-5 w-5 text-emerald-600" />} onClose={onClose} wide>
+      <div className="space-y-3">
+        <div className="flex flex-wrap items-center gap-2 text-sm text-slate-600">
+          <span className="font-semibold text-slate-800">{lender}</span>
+          <span>· {fmtDate(drawdown.grant_date)}</span>
+          {ref && <BankRefBadge refNo={ref} />}
+        </div>
+        <div className="overflow-x-auto">
+          <table className="min-w-full divide-y divide-slate-200 text-sm">
+            <thead className="bg-slate-50 text-left text-xs font-semibold uppercase tracking-wide text-slate-500">
+              <tr>
+                <th className="px-3 py-2">Vendor</th>
+                <th className="px-3 py-2">Transfer Ref #</th>
+                <th className="px-3 py-2">Date</th>
+                <th className="px-3 py-2 text-right">Amount</th>
+                <th className="px-3 py-2">Linked Payable</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-100">
+              {transfers.map((t) => {
+                const p = t.payable_id ? payables.find((x) => x.id === t.payable_id) : undefined;
+                return (
+                  <tr key={t.id}>
+                    <td className="px-3 py-2 font-medium text-slate-800">
+                      {t.vendor_name}
+                      {t.notes && <p className="text-xs font-normal text-slate-400">{t.notes}</p>}
+                    </td>
+                    <td className="whitespace-nowrap px-3 py-2">{t.transfer_reference_no || '—'}</td>
+                    <td className="whitespace-nowrap px-3 py-2">{t.transfer_date ? fmtDate(t.transfer_date) : '—'}</td>
+                    <td className="whitespace-nowrap px-3 py-2 text-right">{fmtMoney(t.transfer_amount, currency)}</td>
+                    <td className="px-3 py-2 text-xs">
+                      {p ? (
+                        <>
+                          {p.description || 'Payable'} · {fmtDate(p.due_date)}
+                          <span className="ml-1">
+                            <StatusBadge status={p.status} />
+                          </span>
+                        </>
+                      ) : t.payable_id ? (
+                        'Linked payable'
+                      ) : (
+                        '—'
+                      )}
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+        <p className={`text-sm font-semibold ${total > drawdown.principal_amount + 0.005 ? 'text-red-600' : 'text-slate-700'}`}>
+          Total transferred: {fmtMoney(total, currency)} / {fmtMoney(drawdown.principal_amount, currency)}
+        </p>
+      </div>
+    </Modal>
   );
 }
 
@@ -5294,6 +5830,7 @@ function FacilitiesTab({
   canWrite,
   facilities,
   drawdowns,
+  vendorTransfers,
   payables,
   payees,
   categories,
@@ -5306,6 +5843,7 @@ function FacilitiesTab({
   canWrite: boolean;
   facilities: Facility[];
   drawdowns: Drawdown[];
+  vendorTransfers: VendorTransfer[];
   payables: Payable[];
   payees: NamedItem[];
   categories: NamedItem[];
@@ -5349,6 +5887,8 @@ function FacilitiesTab({
   const [repaymentAmountInput, setRepaymentAmountInput] = useState('');
   const [notes, setNotes] = useState('');
   const [bankRef, setBankRef] = useState('');
+  const [ddTransfers, setDdTransfers] = useState<TransferDraft[]>([]);
+  const [transfersView, setTransfersView] = useState<Drawdown | null>(null);
   /** null = default ("Bank Loan Repayment", auto-created if missing). */
   const [ddCategory, setDdCategory] = useState<string | null>(null);
   const defaultBankCategory = findBankCategory(categories)?.id ?? AUTO_BANK_CATEGORY;
@@ -5363,6 +5903,15 @@ function FacilitiesTab({
   }, [companyId]);
 
   const facilityById = useMemo(() => new Map(facilities.map((f) => [f.id, f])), [facilities]);
+  const transfersByDrawdown = useMemo(() => {
+    const m = new Map<string, VendorTransfer[]>();
+    for (const t of vendorTransfers) {
+      const list = m.get(t.drawdown_id);
+      if (list) list.push(t);
+      else m.set(t.drawdown_id, [t]);
+    }
+    return m;
+  }, [vendorTransfers]);
   // Bank logo resolution: a facility's own logo first, else any facility of the same bank
   // (lender name, case-insensitive) that has one — so one saved logo brands every row of that bank.
   const logoByLender = useMemo(() => {
@@ -5430,10 +5979,19 @@ function FacilitiesTab({
     () =>
       filterBySearch(drawdowns, ddSearch, (d) => {
         const f = facilityById.get(d.facility_id);
-        return [f?.lender_name, f?.currency, ddStatus(d), drawdownRemaining(d), d.repayment_amount - d.principal_amount];
+        const ts = transfersByDrawdown.get(d.id) ?? [];
+        return [
+          f?.lender_name,
+          f?.currency,
+          ddStatus(d),
+          drawdownRemaining(d),
+          d.repayment_amount - d.principal_amount,
+          drawdownBankRef(d),
+          ...ts.flatMap((t) => [t.vendor_name, t.transfer_reference_no, t.transfer_amount]),
+        ];
       }),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [drawdowns, ddSearch, facilityById],
+    [drawdowns, ddSearch, facilityById, transfersByDrawdown],
   );
   const visibleDrawdowns = useMemo(
     () =>
@@ -5540,6 +6098,9 @@ function FacilitiesTab({
     'Utilized',
     'Status',
     'Bank Ref #',
+    'Vendor(s)',
+    'Vendor Transfer Ref(s)',
+    'Transferred to Vendors',
     'Notes',
   ];
   const ddRows = (): Cell[][] =>
@@ -5562,8 +6123,11 @@ function FacilitiesTab({
         round2(d.repayment_amount - d.principal_amount),
         round2(drawdownUtilized(d)),
         ddStatus(d),
-        parseDrawdownNotes(d.notes).ref,
-        parseDrawdownNotes(d.notes).text,
+        drawdownBankRef(d),
+        (transfersByDrawdown.get(d.id) ?? []).map((t) => t.vendor_name).join('; '),
+        (transfersByDrawdown.get(d.id) ?? []).map((t) => t.transfer_reference_no || '—').join('; '),
+        round2((transfersByDrawdown.get(d.id) ?? []).reduce((s, t) => s + t.transfer_amount, 0)),
+        drawdownNoteText(d),
       ];
     });
   const ddExcel = () => exportCSV(`Salaba_${fileSlug(companyName)}_Drawdowns_${todayISO()}.csv`, ddHeaders, ddRows());
@@ -5576,7 +6140,7 @@ function FacilitiesTab({
       filters: [...(ddSearch.trim() ? [`Search: "${ddSearch.trim()}"`] : []), ...filterSummary(ddCols, ddFilters.state)],
       headers: ddHeaders,
       rows: ddRows(),
-      numericCols: [3, 7, 8, 9, 10, 11],
+      numericCols: [3, 7, 8, 9, 10, 11, 16],
       bank: { col: 0, logos: visibleDrawdowns.map((d) => drawdownLogo(d)) },
       totals: [
         ['Drawdowns', String(visibleDrawdowns.length)],
@@ -5650,6 +6214,11 @@ function FacilitiesTab({
       notify(`Principal exceeds the available balance (${fmtMoney(formAvailable, formFacility.currency)}).`, 'error');
       return;
     }
+    const transferError = validateTransferDrafts(ddTransfers, [], payables, formFacility.currency);
+    if (transferError) {
+      notify(transferError, 'error');
+      return;
+    }
     setSaving(true);
     const { data, error } = await supabase
       .from('facility_drawdowns')
@@ -5664,7 +6233,8 @@ function FacilitiesTab({
         profit_rate: calc.profitRate,
         duration_days: calc.durationDays,
         is_repaid: false,
-        notes: composeDrawdownNotes(bankRef, notes),
+        bank_reference_no: bankRef.trim() || null,
+        notes: notes.trim(),
         created_by: userId,
       })
       .select('*')
@@ -5689,11 +6259,35 @@ function FacilitiesTab({
       synced = false;
       notify(`Drawdown saved, but its repayment could not be added to the payments schedule: ${errorMessage(err)}`, 'error');
     }
+    // Vendor transfers funded from this drawdown (+ settle linked payables).
+    if (ddTransfers.some((t) => !isBlankDraft(t))) {
+      try {
+        const warnings = await syncVendorTransfers({
+          drawdownId: str((data as Row).id),
+          companyId,
+          drafts: ddTransfers,
+          existing: [],
+          payables,
+          payees,
+          userId,
+          defaultDate: grantDate,
+          bankRef: bankRef.trim(),
+        });
+        if (warnings.length) {
+          synced = false;
+          notify(`Drawdown saved. ${warnings.join(' ')}`, 'error');
+        }
+      } catch (err) {
+        synced = false;
+        notify(`Drawdown saved, but its vendor transfers could not be saved: ${errorMessage(err)}`, 'error');
+      }
+    }
     setSaving(false);
     setPrincipal('');
     setRepaymentAmountInput('');
     setNotes('');
     setBankRef('');
+    setDdTransfers([]);
     setDdCategory(null);
     await reload();
     if (synced) notify(`Drawdown added. Repayment of ${fmtMoney(calc.repaymentAmount, formFacility.currency)} scheduled for ${fmtDate(calc.repaymentDate)}.`);
@@ -5753,8 +6347,23 @@ function FacilitiesTab({
     const msg = linked
       ? 'Delete this drawdown and its linked repayment in the payments schedule? This cannot be undone.'
       : 'Delete this drawdown? This cannot be undone.';
-    if (!window.confirm(msg)) return;
+    const ownTransfers = transfersByDrawdown.get(d.id) ?? [];
+    const settledByTransfers = ownTransfers.filter((t) => t.payable_id).length;
+    const fullMsg = settledByTransfers
+      ? `${msg}\n\n${settledByTransfers} vendor transfer(s) of this drawdown are linked to payables; those payments will be reversed.`
+      : msg;
+    if (!window.confirm(fullMsg)) return;
     setBusyId(d.id);
+    if (settledByTransfers) {
+      const warnings = await applyTransferPayments({
+        before: ownTransfers.map((t) => ({ payable_id: t.payable_id, amount: t.transfer_amount })),
+        after: [],
+        payables,
+        userId,
+        note: `Drawdown deleted${drawdownBankRef(d) ? ` (Bank Ref: ${drawdownBankRef(d)})` : ''}`,
+      });
+      if (warnings.length) notify(warnings.join(' '), 'error');
+    }
     if (linked) {
       const { error: pErr } = await supabase.from('payables').delete().eq('drawdown_id', d.id);
       if (pErr) {
@@ -6144,7 +6753,19 @@ function FacilitiesTab({
                   <label className={labelCls}>Notes</label>
                   <input className={inputCls} value={notes} onChange={(e) => setNotes(e.target.value)} placeholder="Optional" />
                 </div>
-                <div className="flex items-end">
+                <div className="md:col-span-3 lg:col-span-6">
+                  <VendorTransfersEditor
+                    drafts={ddTransfers}
+                    setDrafts={setDdTransfers}
+                    principal={calc.principal}
+                    currency={cur}
+                    payees={payees}
+                    payables={payables}
+                    existing={[]}
+                    defaultDate={grantDate}
+                  />
+                </div>
+                <div className="flex items-end md:col-start-3 lg:col-start-6">
                   <button type="submit" className={`${btnPrimary} w-full`} disabled={saving}>
                     {saving ? <Loader2 className="h-4 w-4 animate-spin" /> : <Plus className="h-4 w-4" />}
                     Add Drawdown
@@ -6177,7 +6798,13 @@ function FacilitiesTab({
             <ExportButtons onExcel={ddExcel} onPdf={ddPdf} count={visibleDrawdowns.length} />
           </div>
         </div>
-        <TableSearchBar value={ddSearch} onChange={setDdSearch} placeholder="Search bank ref (e.g. CALCPM…), lender, amount, date…" shown={visibleDrawdowns.length} total={drawdowns.length} />
+        <TableSearchBar
+          value={ddSearch}
+          onChange={setDdSearch}
+          placeholder="Search bank ref #, vendor transfer ref #, vendor name, lender, amount, date…"
+          shown={visibleDrawdowns.length}
+          total={drawdowns.length}
+        />
         <FilterChipsBar
           cols={ddCols}
           filters={ddFilters}
@@ -6195,6 +6822,7 @@ function FacilitiesTab({
                 <FilterTh label="Lender" col={dc.lender} rows={searchedDrawdowns} filters={ddFilters} />
                 <FilterTh label="Grant Date" col={dc.grant} rows={searchedDrawdowns} filters={ddFilters} />
                 <FilterTh label="Principal" col={dc.principal} rows={searchedDrawdowns} filters={ddFilters} align="right" />
+                <th className="px-4 py-3">Vendor / Transfer Ref</th>
                 <th className="px-4 py-3 text-right">Rate</th>
                 <th className="px-4 py-3 text-right">Duration</th>
                 <FilterTh label="Repayment Date" col={dc.repDate} rows={searchedDrawdowns} filters={ddFilters} />
@@ -6209,7 +6837,7 @@ function FacilitiesTab({
             </thead>
             <tbody className="divide-y divide-slate-100">
               {visibleDrawdowns.length === 0 ? (
-                <EmptyRow colSpan={canWrite ? 13 : 12} text={drawdowns.length === 0 ? 'No drawdowns yet.' : 'No drawdowns match the filters.'} />
+                <EmptyRow colSpan={canWrite ? 14 : 13} text={drawdowns.length === 0 ? 'No drawdowns yet.' : 'No drawdowns match the filters.'} />
               ) : (
                 visibleDrawdowns.map((d) => {
                   const f = facilityById.get(d.facility_id);
@@ -6230,22 +6858,20 @@ function FacilitiesTab({
                           nameClassName={`font-semibold ${d.is_repaid ? 'text-slate-400' : 'text-slate-800'}`}
                           className={d.is_repaid ? 'opacity-70' : ''}
                         />
-                        {(() => {
-                          const n = parseDrawdownNotes(d.notes);
-                          return (
-                            <>
-                              {n.ref && (
-                                <div className="mt-0.5 max-w-[180px]">
-                                  <BankRefBadge refNo={n.ref} />
-                                </div>
-                              )}
-                              {n.text && <p className="max-w-[180px] truncate text-xs font-normal text-slate-400">{n.text}</p>}
-                            </>
-                          );
-                        })()}
+                        {drawdownNoteText(d) && <p className="max-w-[180px] truncate text-xs font-normal text-slate-400">{drawdownNoteText(d)}</p>}
                       </td>
-                      <td className="whitespace-nowrap px-4 py-3">{fmtDate(d.grant_date)}</td>
+                      <td className="whitespace-nowrap px-4 py-3">
+                        {fmtDate(d.grant_date)}
+                        {drawdownBankRef(d) && (
+                          <p className="mt-0.5 max-w-[160px] truncate text-[11px] font-medium text-indigo-600" title="Bank Reference #">
+                            #{drawdownBankRef(d)}
+                          </p>
+                        )}
+                      </td>
                       <td className="whitespace-nowrap px-4 py-3 text-right">{fmtMoney(d.principal_amount, c)}</td>
+                      <td className="px-4 py-3 text-xs">
+                        <VendorTransferCell transfers={transfersByDrawdown.get(d.id) ?? []} onOpen={() => setTransfersView(d)} />
+                      </td>
                       <td className="whitespace-nowrap px-4 py-3 text-right">{rate === null ? '—' : `${rate.toFixed(2)}%`}</td>
                       <td className="whitespace-nowrap px-4 py-3 text-right">{duration} days</td>
                       <td className="whitespace-nowrap px-4 py-3">
@@ -6360,15 +6986,8 @@ function FacilitiesTab({
                   <div className="flex items-start justify-between gap-2">
                     <div className="min-w-0">
                       <BankBadge name={f?.lender_name ?? '—'} logoUrl={drawdownLogo(d)} size="md" nameClassName="text-base font-semibold text-slate-800" />
-                      {(() => {
-                        const n = parseDrawdownNotes(d.notes);
-                        return (
-                          <>
-                            {n.ref && <BankRefBadge refNo={n.ref} />}
-                            {n.text && <p className="break-words text-xs text-slate-500">{n.text}</p>}
-                          </>
-                        );
-                      })()}
+                      {drawdownBankRef(d) && <BankRefBadge refNo={drawdownBankRef(d)} />}
+                      {drawdownNoteText(d) && <p className="break-words text-xs text-slate-500">{drawdownNoteText(d)}</p>}
                     </div>
                     {d.is_repaid ? (
                       <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-emerald-100 px-2 py-0.5 text-xs font-semibold text-emerald-700">
@@ -6392,6 +7011,12 @@ function FacilitiesTab({
                     <MiniStat label="Paid So Far" value={fmtMoney(paidSoFar, c)} tone="green" />
                     <MiniStat label="Remaining" value={fmtMoney(remaining, c)} tone={remaining > 0 ? 'strong' : undefined} />
                   </div>
+                  {(transfersByDrawdown.get(d.id) ?? []).length > 0 && (
+                    <div className="rounded-lg bg-slate-50 px-3 py-2 text-xs">
+                      <p className="mb-1 font-semibold uppercase tracking-wide text-slate-500">Vendor / Transfer Ref</p>
+                      <VendorTransferCell transfers={transfersByDrawdown.get(d.id) ?? []} onOpen={() => setTransfersView(d)} />
+                    </div>
+                  )}
                   <div>
                     <div className="h-2 w-full overflow-hidden rounded-full bg-slate-200">
                       <div className="h-full rounded-full bg-emerald-500" style={{ width: `${progress}%` }} />
@@ -6485,6 +7110,8 @@ function FacilitiesTab({
         <EditDrawdownModal
           drawdown={editDrawdown}
           facilities={facilities}
+          transfers={transfersByDrawdown.get(editDrawdown.id) ?? []}
+          payables={payables}
           payees={payees}
           categories={categories}
           linkedCategoryId={payables.find((p) => p.drawdown_id === editDrawdown.id)?.category_id ?? null}
@@ -6494,6 +7121,17 @@ function FacilitiesTab({
           onClose={() => setEditDrawdown(null)}
           reload={reload}
           notify={notify}
+        />
+      )}
+
+      {transfersView && (
+        <VendorTransfersModal
+          drawdown={transfersView}
+          lender={facilityById.get(transfersView.facility_id)?.lender_name ?? '—'}
+          currency={facilityById.get(transfersView.facility_id)?.currency}
+          transfers={transfersByDrawdown.get(transfersView.id) ?? []}
+          payables={payables}
+          onClose={() => setTransfersView(null)}
         />
       )}
 
@@ -8076,6 +8714,8 @@ function EditFacilityModal({
 function EditDrawdownModal({
   drawdown,
   facilities,
+  transfers,
+  payables,
   payees,
   categories,
   linkedCategoryId,
@@ -8088,6 +8728,8 @@ function EditDrawdownModal({
 }: {
   drawdown: Drawdown;
   facilities: Facility[];
+  transfers: VendorTransfer[];
+  payables: Payable[];
   payees: NamedItem[];
   categories: NamedItem[];
   linkedCategoryId: string | null;
@@ -8108,8 +8750,9 @@ function EditDrawdownModal({
   const [rate, setRate] = useState(
     drawdown.profit_rate === null ? String(impliedRate(drawdown.principal_amount, drawdown.repayment_amount, initialDuration) ?? '') : String(drawdown.profit_rate),
   );
-  const [notes, setNotes] = useState(parseDrawdownNotes(drawdown.notes).text);
-  const [bankRef, setBankRef] = useState(parseDrawdownNotes(drawdown.notes).ref);
+  const [notes, setNotes] = useState(drawdownNoteText(drawdown));
+  const [bankRef, setBankRef] = useState(drawdownBankRef(drawdown));
+  const [transferDrafts, setTransferDrafts] = useState<TransferDraft[]>(() => transfers.map(draftFromTransfer));
   const [categorySel, setCategorySel] = useState<string>(linkedCategoryId ?? findBankCategory(categories)?.id ?? AUTO_BANK_CATEGORY);
   const [busy, setBusy] = useState(false);
 
@@ -8178,6 +8821,11 @@ function EditDrawdownModal({
       notify(`Principal exceeds the available balance of ${facility.lender_name} (${fmtMoney(available, facility.currency)}).`, 'error');
       return;
     }
+    const transferError = validateTransferDrafts(transferDrafts, transfers, payables, facility.currency);
+    if (transferError) {
+      notify(transferError, 'error');
+      return;
+    }
 
     setBusy(true);
     const { error } = await supabase
@@ -8192,7 +8840,8 @@ function EditDrawdownModal({
         is_repaid: isRepaid,
         duration_days: days,
         profit_rate: rate.trim() === '' ? null : num(rate),
-        notes: composeDrawdownNotes(bankRef, notes),
+        bank_reference_no: bankRef.trim() || null,
+        notes: notes.trim(),
       })
       .eq('id', drawdown.id);
     if (error) {
@@ -8225,9 +8874,28 @@ function EditDrawdownModal({
     } catch (err) {
       syncError = errorMessage(err);
     }
+    // Vendor transfers (insert / update / delete) + settle linked payables.
+    let transferError2 = '';
+    try {
+      const warnings = await syncVendorTransfers({
+        drawdownId: drawdown.id,
+        companyId: drawdown.company_id,
+        drafts: transferDrafts,
+        existing: transfers,
+        payables,
+        payees,
+        userId,
+        defaultDate: grantDate,
+        bankRef: bankRef.trim(),
+      });
+      transferError2 = warnings.join(' ');
+    } catch (err) {
+      transferError2 = `Vendor transfers could not be saved: ${errorMessage(err)}`;
+    }
     setBusy(false);
     await reload();
     if (syncError) notify(`Drawdown updated, but the linked payment could not be synced: ${syncError}`, 'error');
+    else if (transferError2) notify(`Drawdown updated. ${transferError2}`, 'error');
     else notify('Drawdown updated and synced to the payments schedule.');
     onClose();
   };
@@ -8288,6 +8956,17 @@ function EditDrawdownModal({
             <input className={inputCls} value={notes} onChange={(e) => setNotes(e.target.value)} />
           </div>
         </div>
+
+        <VendorTransfersEditor
+          drafts={transferDrafts}
+          setDrafts={setTransferDrafts}
+          principal={p}
+          currency={facility?.currency}
+          payees={payees}
+          payables={payables}
+          existing={transfers}
+          defaultDate={grantDate}
+        />
 
         <div className="grid grid-cols-2 gap-3 rounded-xl border border-emerald-100 bg-emerald-50/60 p-3 sm:grid-cols-4">
           <CalcCell label="Profit Margin" value={fmtMoney(margin, facility?.currency)} auto danger={margin < 0} />
