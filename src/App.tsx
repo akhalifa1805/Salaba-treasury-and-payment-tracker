@@ -9,7 +9,7 @@
  * Security note: all access control is ultimately enforced by Supabase RLS.
  * The role checks in this file only shape the UI (hide / disable write actions).
  */
-import { Fragment, useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
+import { Fragment, useCallback, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { createPortal } from 'react-dom';
 import type { FormEvent, MouseEvent as ReactMouseEvent, ReactNode } from 'react';
 import { createClient } from '@supabase/supabase-js';
@@ -336,6 +336,7 @@ const effectiveAvailable = (f: Facility, utilized: number): number => (f.is_froz
 /** Signed unused limit for tables (negative = over limit); 0 while frozen. */
 const displayAvailable = (f: Facility, utilized: number): number => (f.is_frozen ? 0 : f.total_limit - utilized);
 const FROZEN_LABEL = 'Frozen / Under Renewal';
+const IDLE_REFRESH_MS = 10 * 60 * 1000;
 const mapDrawdown = (r: Row): Drawdown => ({
   id: str(r.id),
   company_id: str(r.company_id),
@@ -682,6 +683,132 @@ const btnSecondary =
 const btnDangerGhost =
   'inline-flex items-center justify-center rounded-md p-2 text-slate-400 transition hover:bg-red-50 sm:p-1.5 hover:text-red-600 disabled:cursor-not-allowed disabled:opacity-40';
 
+/* ------------------------------------------------------------------ */
+/* Active-form lock + auto-draft persistence                            */
+/* ------------------------------------------------------------------ */
+
+/**
+ * Global count of open / edited forms ("hasUnsavedChanges"). While > 0 the dashboard
+ * never auto-refreshes, and the browser warns before leaving the page.
+ */
+const formLockStore = (() => {
+  let count = 0;
+  const subs = new Set<() => void>();
+  const emit = () => subs.forEach((f) => f());
+  return {
+    acquire(): () => void {
+      count += 1;
+      emit();
+      let released = false;
+      return () => {
+        if (released) return;
+        released = true;
+        count -= 1;
+        emit();
+      };
+    },
+    count: () => count,
+    subscribe(fn: () => void): () => void {
+      subs.add(fn);
+      return () => {
+        subs.delete(fn);
+      };
+    },
+  };
+})();
+
+/** Holds the form lock while `active` is true. */
+function useFormLock(active: boolean) {
+  useEffect(() => {
+    if (!active) return;
+    return formLockStore.acquire();
+  }, [active]);
+}
+
+const useHasUnsavedChanges = (): boolean => useSyncExternalStore(formLockStore.subscribe, () => formLockStore.count() > 0);
+
+const DRAFT_PREFIX = 'salaba.draft.';
+
+/**
+ * Saves a form's values to localStorage on every change and restores them when the form
+ * is opened again (after a reload, crash or accidental close). Call `clear()` after a
+ * successful save or an explicit Cancel. `dirty` is true once the user changed anything.
+ */
+function useFormDraft<T extends object>(key: string, snapshot: T, restore: (draft: T) => void, onRestored?: () => void) {
+  const storageKey = DRAFT_PREFIX + key;
+  const json = JSON.stringify(snapshot);
+  const [baseline, setBaseline] = useState<string | null>(null);
+  const [resetTick, setResetTick] = useState(0);
+  const resetPending = useRef(false);
+  const restoreRef = useRef(restore);
+  restoreRef.current = restore;
+  const restoredRef = useRef(onRestored);
+  restoredRef.current = onRestored;
+
+  // Restore once per key (runs before the baseline effect below).
+  useEffect(() => {
+    try {
+      const raw = window.localStorage.getItem(storageKey);
+      if (!raw) return;
+      const parsed = JSON.parse(raw) as { v?: T };
+      if (parsed && parsed.v && typeof parsed.v === 'object') {
+        restoreRef.current(parsed.v);
+        restoredRef.current?.();
+      }
+    } catch {
+      /* corrupt draft: ignore */
+    }
+  }, [storageKey]);
+
+  useEffect(() => {
+    if (baseline === null || resetPending.current) {
+      resetPending.current = false;
+      setBaseline(json);
+      return;
+    }
+    try {
+      if (json === baseline) window.localStorage.removeItem(storageKey);
+      else window.localStorage.setItem(storageKey, JSON.stringify({ v: JSON.parse(json) as T, at: new Date().toISOString() }));
+    } catch {
+      /* storage full / disabled: the form still works */
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [json, storageKey, resetTick]);
+
+  const clear = useCallback(() => {
+    try {
+      window.localStorage.removeItem(storageKey);
+    } catch {
+      /* ignore */
+    }
+    resetPending.current = true;
+    setResetTick((t) => t + 1);
+  }, [storageKey]);
+
+  const dirty = baseline !== null && json !== baseline;
+  useFormLock(dirty);
+  return { dirty, clear };
+}
+
+/** "Draft auto-saved" pill with a Discard button, shown while a form has unsaved input. */
+function DraftControls({ dirty, onDiscard }: { dirty: boolean; onDiscard: () => void }) {
+  if (!dirty) return null;
+  return (
+    <span className="inline-flex items-center gap-1.5 rounded-full bg-amber-50 py-0.5 pl-2 pr-0.5 text-[11px] font-semibold text-amber-700 ring-1 ring-amber-200">
+      Draft auto-saved
+      <button
+        type="button"
+        onClick={() => {
+          if (window.confirm('Discard this draft and clear the form?')) onDiscard();
+        }}
+        className="rounded-full px-2 py-0.5 text-amber-800 hover:bg-amber-100"
+      >
+        Discard
+      </button>
+    </span>
+  );
+}
+
 function Modal({
   title,
   icon,
@@ -695,9 +822,16 @@ function Modal({
   children: ReactNode;
   wide?: boolean;
 }) {
+  const boxRef = useRef<HTMLDivElement>(null);
+  // An open modal is an active task: pause auto-refresh while it is open.
+  useFormLock(true);
+  // Modals that contain a form only close via their own Close / Cancel / Save buttons,
+  // so a stray click outside (e.g. when coming back from another browser tab) or Escape
+  // can never discard typed input.
+  const hasForm = () => !!boxRef.current?.querySelector('form');
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose();
+      if (e.key === 'Escape' && !hasForm()) onClose();
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
@@ -706,9 +840,12 @@ function Modal({
   return (
     <div
       className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-2 backdrop-blur-sm sm:p-4"
-      onMouseDown={onClose}
+      onMouseDown={(e) => {
+        if (e.target === e.currentTarget && !hasForm()) onClose();
+      }}
     >
       <div
+        ref={boxRef}
         className={`flex max-h-[90vh] w-full flex-col ${wide ? 'max-w-4xl' : 'max-w-md'} rounded-2xl bg-white shadow-2xl`}
         onMouseDown={(e) => e.stopPropagation()}
       >
@@ -823,8 +960,16 @@ export default function App() {
       setSession(data.session);
       setAuthReady(true);
     });
-    const { data: sub } = supabase.auth.onAuthStateChange((_event, newSession) => {
-      setSession(newSession);
+    // Supabase fires SIGNED_IN / TOKEN_REFRESHED again when the browser tab regains focus.
+    // Keep the existing session object for the same user so nothing below re-mounts or
+    // resets (open modals and typed input survive tab switches). Only a real sign-out or a
+    // different user replaces it. The client keeps the fresh token internally either way.
+    const { data: sub } = supabase.auth.onAuthStateChange((event, newSession) => {
+      if (event === 'SIGNED_OUT' || !newSession) {
+        setSession(null);
+        return;
+      }
+      setSession((prev) => (prev && prev.user.id === newSession.user.id ? prev : newSession));
     });
     return () => {
       active = false;
@@ -976,11 +1121,17 @@ function ProfileGate({ session }: { session: Session }) {
   const [profile, setProfile] = useState<Profile | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
+  const sessionRef = useRef(session);
+  sessionRef.current = session;
+  const userId = session.user.id;
+  const hasProfile = useRef(false);
 
   const loadProfile = useCallback(async () => {
-    setLoading(true);
+    // Full-screen loader only for the very first load; later reloads are silent so the
+    // dashboard (and any open form) is never unmounted.
+    if (!hasProfile.current) setLoading(true);
     setError('');
-    const user = session.user;
+    const user = sessionRef.current.user;
     const { data, error: err } = await supabase.from('profiles').select('*').eq('id', user.id).maybeSingle();
     if (err) {
       setError(err.message);
@@ -988,7 +1139,10 @@ function ProfileGate({ session }: { session: Session }) {
       return;
     }
     if (data) {
-      setProfile(mapProfile(data as Row));
+      const next = mapProfile(data as Row);
+      hasProfile.current = true;
+      // Keep the same object when nothing changed, so the dashboard doesn't recompute.
+      setProfile((prev) => (prev && JSON.stringify(prev) === JSON.stringify(next) ? prev : next));
       setLoading(false);
       return;
     }
@@ -1003,16 +1157,17 @@ function ProfileGate({ session }: { session: Session }) {
           : 'Your profile was not found. Please ask an administrator.',
       );
     } else {
+      hasProfile.current = true;
       setProfile(mapProfile(created as Row));
     }
     setLoading(false);
-  }, [session.user]);
+  }, [userId]);
 
   useEffect(() => {
     void loadProfile();
   }, [loadProfile]);
 
-  if (loading) {
+  if (loading && !profile) {
     return (
       <div className="flex min-h-screen items-center justify-center bg-slate-50">
         <Loader2 className="h-8 w-8 animate-spin text-emerald-600" />
@@ -1173,6 +1328,45 @@ function Dashboard({
   useEffect(() => {
     void loadData();
   }, [loadData]);
+
+  /* Idle refresh: silently re-fetch data only after 10 minutes without mouse / keyboard
+     activity, while the page is visible and no form or modal is open. Switching browser
+     tabs never triggers a refresh. */
+  const hasUnsavedChanges = useHasUnsavedChanges();
+  const loadDataRef = useRef(loadData);
+  loadDataRef.current = loadData;
+  useEffect(() => {
+    let lastActivity = Date.now();
+    let lastRefresh = Date.now();
+    const mark = () => {
+      lastActivity = Date.now();
+    };
+    const events: (keyof WindowEventMap)[] = ['mousemove', 'mousedown', 'keydown', 'wheel', 'touchstart', 'scroll'];
+    events.forEach((ev) => window.addEventListener(ev, mark, { passive: true }));
+    const timer = window.setInterval(() => {
+      const now = Date.now();
+      if (document.visibilityState !== 'visible') return;
+      if (formLockStore.count() > 0) return;
+      if (now - lastActivity < IDLE_REFRESH_MS || now - lastRefresh < IDLE_REFRESH_MS) return;
+      lastRefresh = now;
+      void loadDataRef.current();
+    }, 30_000);
+    return () => {
+      events.forEach((ev) => window.removeEventListener(ev, mark));
+      window.clearInterval(timer);
+    };
+  }, []);
+
+  // Browser-level safety net: warn before closing / reloading the page with unsaved input.
+  useEffect(() => {
+    if (!hasUnsavedChanges) return;
+    const onBeforeUnload = (e: BeforeUnloadEvent) => {
+      e.preventDefault();
+      e.returnValue = '';
+    };
+    window.addEventListener('beforeunload', onBeforeUnload);
+    return () => window.removeEventListener('beforeunload', onBeforeUnload);
+  }, [hasUnsavedChanges]);
 
   /* KPI calculations (consolidated in SAR equivalent) */
   const utilizedByFacility = useMemo(() => {
@@ -3637,6 +3831,32 @@ function PayablesTab({
   const [description, setDescription] = useState('');
   const [isRecurring, setIsRecurring] = useState(false);
   const [recurInterval, setRecurInterval] = useState<RecurringInterval>('Monthly');
+  // Auto-draft of the "New Payable" form (survives reloads / tab switches).
+  const payableDraft = useFormDraft(
+    'newPayable',
+    { companyId, payeeId, categoryId, dueDate, amount, currency, description, isRecurring, recurInterval },
+    (d) => {
+      if (d.companyId !== companyId) return;
+      setPayeeId(d.payeeId);
+      setCategoryId(d.categoryId);
+      setDueDate(d.dueDate);
+      setAmount(d.amount);
+      setCurrency(d.currency);
+      setDescription(d.description);
+      setIsRecurring(d.isRecurring);
+      setRecurInterval(d.recurInterval);
+    },
+  );
+  const resetPayableForm = () => {
+    setPayeeId('');
+    setCategoryId('');
+    setDueDate(todayISO());
+    setAmount('');
+    setCurrency('SAR');
+    setDescription('');
+    setIsRecurring(false);
+    setRecurInterval('Monthly');
+  };
   const [saving, setSaving] = useState(false);
 
   const [search, setSearch] = useState('');
@@ -3657,8 +3877,11 @@ function PayablesTab({
   const [editTarget, setEditTarget] = useState<Payable | null>(null);
 
 
-  // Reset selections when the company changes.
+  // Reset selections when the company changes (not on first mount, so a restored draft is kept).
+  const prevCompanyRef = useRef(companyId);
   useEffect(() => {
+    if (prevCompanyRef.current === companyId) return;
+    prevCompanyRef.current = companyId;
     setPayeeId('');
     setCategoryId('');
   }, [companyId]);
@@ -3986,6 +4209,7 @@ function PayablesTab({
     setAmount('');
     setDescription('');
     setIsRecurring(false);
+    payableDraft.clear();
     await reload();
     notify('Payable added.');
   };
@@ -4012,6 +4236,13 @@ function PayablesTab({
           <div className={`flex items-center justify-between gap-2 ${newPayableOpen ? 'mb-4' : ''}`}>
             <h2 className="flex items-center gap-2 text-sm font-bold text-slate-700">
               <Plus className="h-4 w-4 text-emerald-600" /> New Payable
+              <DraftControls
+                dirty={payableDraft.dirty}
+                onDiscard={() => {
+                  resetPayableForm();
+                  payableDraft.clear();
+                }}
+              />
             </h2>
             <SectionToggle open={newPayableOpen} onToggle={toggleNewPayableOpen} label="New Payable" />
           </div>
@@ -4754,6 +4985,26 @@ function EditPayableModal({
   const [isRecurring, setIsRecurring] = useState(payable.is_recurring);
   const [interval, setIntervalValue] = useState<RecurringInterval>(payable.recurring_interval ?? 'Monthly');
   const [busy, setBusy] = useState(false);
+  const [restored, setRestored] = useState(false);
+  const draft = useFormDraft(
+    `editPayable.${payable.id}`,
+    { payeeId, categoryId, dueDate, total, currency, description, isRecurring, interval },
+    (d) => {
+      setPayeeId(d.payeeId);
+      setCategoryId(d.categoryId);
+      setDueDate(d.dueDate);
+      setTotal(d.total);
+      setCurrency(d.currency);
+      setDescription(d.description);
+      setIsRecurring(d.isRecurring);
+      setIntervalValue(d.interval);
+    },
+    () => setRestored(true),
+  );
+  const cancel = () => {
+    draft.clear();
+    onClose();
+  };
 
   const save = async (e: FormEvent) => {
     e.preventDefault();
@@ -4798,12 +5049,18 @@ function EditPayableModal({
     }
     await reload();
     notify('Payable updated.');
+    draft.clear();
     onClose();
   };
 
   return (
-    <Modal title="Edit Payable" icon={<Pencil className="h-5 w-5 text-sky-600" />} onClose={onClose}>
+    <Modal title="Edit Payable" icon={<Pencil className="h-5 w-5 text-sky-600" />} onClose={cancel}>
       <form onSubmit={save} className="space-y-4">
+        {restored && (
+          <p className="rounded-lg bg-amber-50 px-3 py-2 text-xs font-medium text-amber-800 ring-1 ring-amber-200">
+            Your unsaved changes were restored from an auto-saved draft. Save to apply them or Cancel to discard.
+          </p>
+        )}
         <div className="flex items-center justify-between gap-2">
           <TypeBadge bank={bank} />
           <StatusBadge status={payable.status} />
@@ -4893,7 +5150,7 @@ function EditPayableModal({
           </div>
         )}
         <div className="flex flex-col-reverse gap-2 sm:flex-row sm:justify-end [&>button]:w-full sm:[&>button]:w-auto">
-          <button type="button" className={btnSecondary} onClick={onClose}>
+          <button type="button" className={btnSecondary} onClick={cancel}>
             Cancel
           </button>
           <button type="submit" className={btnPrimary} disabled={busy}>
@@ -5902,6 +6159,55 @@ function FacilitiesTab({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [companyId]);
 
+  // Auto-draft of the "Record New Facility Drawdown" form (survives reloads / tab switches).
+  const resetDrawdownForm = () => {
+    setFacilityId('');
+    setGrantDate(todayISO());
+    setPrincipal('');
+    setCalcMode('rate');
+    setDurationInput('90');
+    setRateInput('');
+    setRepaymentDateInput(addDays(todayISO(), 90));
+    setRepaymentAmountInput('');
+    setNotes('');
+    setBankRef('');
+    setDdCategory(null);
+    setDdTransfers([]);
+  };
+  const ddDraft = useFormDraft(
+    'newDrawdown',
+    {
+      companyId,
+      facilityId,
+      grantDate,
+      principal,
+      calcMode,
+      durationInput,
+      rateInput,
+      repaymentDateInput,
+      repaymentAmountInput,
+      notes,
+      bankRef,
+      ddCategory,
+      ddTransfers,
+    },
+    (d) => {
+      if (d.companyId !== companyId) return;
+      setFacilityId(d.facilityId);
+      setGrantDate(d.grantDate);
+      setPrincipal(d.principal);
+      setCalcMode(d.calcMode);
+      setDurationInput(d.durationInput);
+      setRateInput(d.rateInput);
+      setRepaymentDateInput(d.repaymentDateInput);
+      setRepaymentAmountInput(d.repaymentAmountInput);
+      setNotes(d.notes);
+      setBankRef(d.bankRef);
+      setDdCategory(d.ddCategory);
+      setDdTransfers(Array.isArray(d.ddTransfers) ? d.ddTransfers : []);
+    },
+  );
+
   const facilityById = useMemo(() => new Map(facilities.map((f) => [f.id, f])), [facilities]);
   const transfersByDrawdown = useMemo(() => {
     const m = new Map<string, VendorTransfer[]>();
@@ -6289,6 +6595,7 @@ function FacilitiesTab({
     setBankRef('');
     setDdTransfers([]);
     setDdCategory(null);
+    ddDraft.clear();
     await reload();
     if (synced) notify(`Drawdown added. Repayment of ${fmtMoney(calc.repaymentAmount, formFacility.currency)} scheduled for ${fmtDate(calc.repaymentDate)}.`);
   };
@@ -6644,6 +6951,13 @@ function FacilitiesTab({
           <div className={`flex flex-wrap items-center justify-between gap-3 ${ddFormOpen ? 'mb-4' : ''}`}>
             <h2 className="flex items-center gap-2 text-sm font-bold text-slate-700">
               <Calculator className="h-4 w-4 text-emerald-600" /> Record New Facility Drawdown
+              <DraftControls
+                dirty={ddDraft.dirty}
+                onDiscard={() => {
+                  resetDrawdownForm();
+                  ddDraft.clear();
+                }}
+              />
             </h2>
             <div className="flex w-full flex-wrap items-center gap-2 sm:w-auto">
               {ddFormOpen && (
@@ -8755,6 +9069,29 @@ function EditDrawdownModal({
   const [transferDrafts, setTransferDrafts] = useState<TransferDraft[]>(() => transfers.map(draftFromTransfer));
   const [categorySel, setCategorySel] = useState<string>(linkedCategoryId ?? findBankCategory(categories)?.id ?? AUTO_BANK_CATEGORY);
   const [busy, setBusy] = useState(false);
+  const [restored, setRestored] = useState(false);
+  const draft = useFormDraft(
+    `editDrawdown.${drawdown.id}`,
+    { facilityId, grantDate, principal, repaymentDate, repaymentAmount, duration, rate, notes, bankRef, transferDrafts, categorySel },
+    (d) => {
+      setFacilityId(d.facilityId);
+      setGrantDate(d.grantDate);
+      setPrincipal(d.principal);
+      setRepaymentDate(d.repaymentDate);
+      setRepaymentAmount(d.repaymentAmount);
+      setDuration(d.duration);
+      setRate(d.rate);
+      setNotes(d.notes);
+      setBankRef(d.bankRef);
+      setTransferDrafts(Array.isArray(d.transferDrafts) ? d.transferDrafts : []);
+      setCategorySel(d.categorySel);
+    },
+    () => setRestored(true),
+  );
+  const cancel = () => {
+    draft.clear();
+    onClose();
+  };
 
   const facility = facilities.find((f) => f.id === facilityId) ?? null;
   const p = round2(num(principal));
@@ -8897,12 +9234,18 @@ function EditDrawdownModal({
     if (syncError) notify(`Drawdown updated, but the linked payment could not be synced: ${syncError}`, 'error');
     else if (transferError2) notify(`Drawdown updated. ${transferError2}`, 'error');
     else notify('Drawdown updated and synced to the payments schedule.');
+    draft.clear();
     onClose();
   };
 
   return (
-    <Modal title="Edit Facility Drawdown" icon={<Pencil className="h-5 w-5 text-sky-600" />} onClose={onClose} wide>
+    <Modal title="Edit Facility Drawdown" icon={<Pencil className="h-5 w-5 text-sky-600" />} onClose={cancel} wide>
       <form onSubmit={save} className="space-y-4">
+        {restored && (
+          <p className="rounded-lg bg-amber-50 px-3 py-2 text-xs font-medium text-amber-800 ring-1 ring-amber-200">
+            Your unsaved changes to this drawdown were restored from an auto-saved draft. Save to apply them or Cancel to discard.
+          </p>
+        )}
         <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
           <div className="sm:col-span-2">
             <label className={labelCls}>Lender</label>
@@ -8980,7 +9323,7 @@ function EditDrawdownModal({
         </p>
 
         <div className="flex flex-col-reverse gap-2 sm:flex-row sm:justify-end [&>button]:w-full sm:[&>button]:w-auto">
-          <button type="button" className={btnSecondary} onClick={onClose}>
+          <button type="button" className={btnSecondary} onClick={cancel}>
             Cancel
           </button>
           <button type="submit" className={btnPrimary} disabled={busy}>
