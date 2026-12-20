@@ -18,10 +18,13 @@ import {
   AlertTriangle,
   Banknote,
   BarChart3,
+  Bell,
+  BellRing,
   Building2,
   Calculator,
   CalendarClock,
   Check,
+  CheckCheck,
   CheckCircle2,
   Eye,
   EyeOff,
@@ -1470,6 +1473,556 @@ function ProfileGate({ session }: { session: Session }) {
 /* Dashboard                                                           */
 /* ------------------------------------------------------------------ */
 
+/* ------------------------------------------------------------------ */
+/* Notifications bell (Arabic / RTL)                                   */
+/* Rows are created by the database (sql/notifications.sql):           */
+/*   new_financing / repayment  -> triggers on facility_drawdowns      */
+/*   overdue                    -> treasury_check_overdue() (pg_cron)  */
+/* ------------------------------------------------------------------ */
+
+type NotificationType = 'new_financing' | 'repayment' | 'overdue';
+type NotificationFilter = 'all' | 'unread';
+
+interface TreasuryNotification {
+  id: string;
+  company_id: string;
+  type: NotificationType;
+  title: string;
+  body: string;
+  drawdown_id: string | null;
+  bank_name: string;
+  financing_no: string;
+  currency: string;
+  total_amount: number | null;
+  paid_amount: number | null;
+  remaining_amount: number | null;
+  payment_kind: 'full' | 'partial' | null;
+  days_overdue: number | null;
+  installment_amount: number | null;
+  due_date: string | null;
+  resolved_at: string | null;
+  event_at: string;
+  is_read: boolean;
+}
+
+const NOTIF_VIEW = 'treasury_notifications_v';
+const NOTIF_READS = 'treasury_notification_reads';
+const NOTIF_LIMIT = 50;
+/** Arabic text with Latin digits: clearer for amounts and reference numbers. */
+const AR_LOCALE = 'ar-SA-u-nu-latn';
+
+const numOrNull = (v: unknown): number | null => (v === null || v === undefined || v === '' ? null : num(v));
+const asNotifType = (v: unknown): NotificationType =>
+  v === 'repayment' || v === 'overdue' ? v : 'new_financing';
+
+const mapNotification = (r: Row): TreasuryNotification => ({
+  id: str(r.id),
+  company_id: str(r.company_id),
+  type: asNotifType(r.type),
+  title: str(r.title),
+  body: str(r.body),
+  drawdown_id: strOrNull(r.drawdown_id),
+  bank_name: str(r.bank_name),
+  financing_no: str(r.financing_no),
+  currency: str(r.currency) || 'SAR',
+  total_amount: numOrNull(r.total_amount),
+  paid_amount: numOrNull(r.paid_amount),
+  remaining_amount: numOrNull(r.remaining_amount),
+  payment_kind: r.payment_kind === 'full' || r.payment_kind === 'partial' ? r.payment_kind : null,
+  days_overdue: numOrNull(r.days_overdue),
+  installment_amount: numOrNull(r.installment_amount),
+  due_date: strOrNull(r.due_date) ? str(r.due_date).slice(0, 10) : null,
+  resolved_at: strOrNull(r.resolved_at),
+  event_at: str(r.event_at || r.created_at),
+  is_read: Boolean(r.is_read),
+});
+
+const arMoneyCache = new Map<string, Intl.NumberFormat>();
+/** e.g. "1,250,000.00 ر.س." — Arabic currency symbol, Latin digits, 2 decimals. */
+const fmtArMoney = (amount: number | null, currency: string): string => {
+  const cur = currency || 'SAR';
+  let f = arMoneyCache.get(cur);
+  if (!f) {
+    try {
+      f = new Intl.NumberFormat(AR_LOCALE, { style: 'currency', currency: cur, minimumFractionDigits: 2, maximumFractionDigits: 2 });
+    } catch {
+      f = new Intl.NumberFormat(AR_LOCALE, { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+    }
+    arMoneyCache.set(cur, f);
+  }
+  return f.format(amount ?? 0);
+};
+const fmtArDate = (iso: string | null): string =>
+  iso ? new Intl.DateTimeFormat(AR_LOCALE, { year: 'numeric', month: 'short', day: 'numeric' }).format(parseISODate(iso)) : '—';
+const arRelTime = new Intl.RelativeTimeFormat('ar', { numeric: 'auto' });
+const fmtArRelative = (ts: string): string => {
+  const t = new Date(ts).getTime();
+  if (!Number.isFinite(t)) return '';
+  const sec = Math.round((t - Date.now()) / 1000);
+  const abs = Math.abs(sec);
+  if (abs < 60) return 'الآن';
+  if (abs < 3600) return arRelTime.format(Math.round(sec / 60), 'minute');
+  if (abs < 86_400) return arRelTime.format(Math.round(sec / 3600), 'hour');
+  if (abs < 30 * 86_400) return arRelTime.format(Math.round(sec / 86_400), 'day');
+  return new Intl.DateTimeFormat(AR_LOCALE, { dateStyle: 'medium' }).format(new Date(t));
+};
+const arDays = (n: number): string => (n === 1 ? 'يوم واحد' : n === 2 ? 'يومان' : n >= 3 && n <= 10 ? `${n} أيام` : `${n} يوماً`);
+
+/** Icon + colours per notification type (distinct for each of the three cases). */
+const NOTIF_STYLE: Record<NotificationType, { label: string; icon: ReactNode; chip: string; ring: string; bar: string }> = {
+  new_financing: {
+    label: 'تمويل جديد',
+    icon: <Landmark className="h-4 w-4" />,
+    chip: 'bg-sky-100 text-sky-700',
+    ring: 'ring-sky-200',
+    bar: 'bg-sky-500',
+  },
+  repayment: {
+    label: 'سداد',
+    icon: <CircleDollarSign className="h-4 w-4" />,
+    chip: 'bg-emerald-100 text-emerald-700',
+    ring: 'ring-emerald-200',
+    bar: 'bg-emerald-500',
+  },
+  overdue: {
+    label: 'تأخر سداد',
+    icon: <AlertTriangle className="h-4 w-4" />,
+    chip: 'bg-red-100 text-red-700',
+    ring: 'ring-red-200',
+    bar: 'bg-red-500',
+  },
+};
+
+const isMissingRelation = (msg: string): boolean => /does not exist|schema cache|could not find/i.test(msg);
+
+/** Data + realtime for the bell of one company. */
+function useTreasuryNotifications(companyId: string | null, userId: string) {
+  const [items, setItems] = useState<TreasuryNotification[]>([]);
+  const [unread, setUnread] = useState(0);
+  const [loading, setLoading] = useState(false);
+  const [unavailable, setUnavailable] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const load = useCallback(async () => {
+    if (!companyId) {
+      setItems([]);
+      setUnread(0);
+      return;
+    }
+    setLoading(true);
+    const [list, count] = await Promise.all([
+      supabase.from(NOTIF_VIEW).select('*').eq('company_id', companyId).order('event_at', { ascending: false }).limit(NOTIF_LIMIT),
+      supabase.from(NOTIF_VIEW).select('id', { count: 'exact', head: true }).eq('company_id', companyId).eq('is_read', false),
+    ]);
+    setLoading(false);
+    const err = list.error ?? count.error;
+    if (err) {
+      if (isMissingRelation(err.message)) setUnavailable(true);
+      else setError(err.message);
+      return;
+    }
+    setUnavailable(false);
+    setError(null);
+    setItems(((list.data ?? []) as Row[]).map(mapNotification));
+    setUnread(count.count ?? 0);
+  }, [companyId]);
+
+  // Initial load + overdue check (idempotent; also runs daily via pg_cron).
+  useEffect(() => {
+    let cancelled = false;
+    void (async () => {
+      if (companyId) {
+        const { error: rpcErr } = await supabase.rpc('treasury_check_overdue');
+        if (rpcErr && !isMissingRelation(rpcErr.message)) console.warn('treasury_check_overdue:', rpcErr.message);
+      }
+      if (!cancelled) await load();
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [companyId, load]);
+
+  // Realtime: any insert/update for this company refreshes the bell instantly.
+  useEffect(() => {
+    if (!companyId || unavailable) return;
+    const channel = supabase
+      .channel(`treasury-notifications-${companyId}-${userId}`)
+      .on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: 'treasury_notifications', filter: `company_id=eq.${companyId}` },
+        () => void load(),
+      )
+      .subscribe();
+    // Fallback poll (every 2 min, visible tab only) in case Realtime is disabled on the project.
+    const poll = window.setInterval(() => {
+      if (document.visibilityState === 'visible') void load();
+    }, 120_000);
+    return () => {
+      window.clearInterval(poll);
+      void supabase.removeChannel(channel);
+    };
+  }, [companyId, userId, unavailable, load]);
+
+  const markRead = useCallback(
+    async (n: TreasuryNotification) => {
+      if (n.is_read) return;
+      setItems((prev) => prev.map((x) => (x.id === n.id ? { ...x, is_read: true } : x)));
+      setUnread((u) => Math.max(0, u - 1));
+      const { error: e } = await supabase
+        .from(NOTIF_READS)
+        .upsert({ notification_id: n.id, user_id: userId }, { onConflict: 'notification_id,user_id', ignoreDuplicates: true });
+      if (e) void load();
+    },
+    [userId, load],
+  );
+
+  const markAllRead = useCallback(async () => {
+    if (!companyId) return;
+    setItems((prev) => prev.map((x) => ({ ...x, is_read: true })));
+    setUnread(0);
+    const { error: e } = await supabase.rpc('treasury_mark_all_read', { p_company: companyId });
+    if (e) {
+      setError(e.message);
+      void load();
+    }
+  }, [companyId, load]);
+
+  return { items, unread, loading, unavailable, error, reload: load, markRead, markAllRead };
+}
+
+type NotificationsState = ReturnType<typeof useTreasuryNotifications>;
+
+function NotificationDetails({ n }: { n: TreasuryNotification }) {
+  const row = (label: string, value: ReactNode, strong = false) => (
+    <span className="inline-flex items-baseline gap-1">
+      <span className="text-slate-500">{label}:</span>
+      <span className={`tabular-nums ${strong ? 'font-bold text-slate-800' : 'font-semibold text-slate-700'}`}>{value}</span>
+    </span>
+  );
+  if (n.type === 'new_financing') {
+    return (
+      <div className="flex flex-wrap gap-x-3 gap-y-0.5 text-xs">
+        {row('البنك', n.bank_name || '—')}
+        {row('رقم التمويل', <bdi>{n.financing_no || '—'}</bdi>)}
+        {row('المبلغ الإجمالي', fmtArMoney(n.total_amount, n.currency), true)}
+      </div>
+    );
+  }
+  if (n.type === 'repayment') {
+    const full = n.payment_kind === 'full';
+    return (
+      <div className="flex flex-wrap gap-x-3 gap-y-0.5 text-xs">
+        <span className={`rounded-full px-2 py-0.5 text-[11px] font-bold ${full ? 'bg-emerald-600 text-white' : 'bg-emerald-100 text-emerald-800'}`}>
+          {full ? 'سداد كلي' : 'سداد جزئي'}
+        </span>
+        {row('رقم التمويل', <bdi>{n.financing_no || '—'}</bdi>)}
+        {row('المبلغ المسدد', fmtArMoney(n.paid_amount, n.currency), true)}
+        {row('المتبقي', fmtArMoney(n.remaining_amount, n.currency))}
+      </div>
+    );
+  }
+  return (
+    <div className="flex flex-wrap gap-x-3 gap-y-0.5 text-xs">
+      {row('رقم التمويل', <bdi>{n.financing_no || '—'}</bdi>)}
+      {row('التأخير', <span className="text-red-700">{arDays(n.days_overdue ?? 0)}</span>, true)}
+      {row('القسط المستحق', fmtArMoney(n.installment_amount, n.currency), true)}
+      {n.resolved_at && <span className="rounded-full bg-slate-100 px-2 py-0.5 text-[11px] font-semibold text-slate-600">تمت التسوية</span>}
+    </div>
+  );
+}
+
+function NotificationsBell({
+  state,
+  onOpenFinancing,
+}: {
+  state: NotificationsState;
+  onOpenFinancing: (drawdownId: string) => void;
+}) {
+  const { items, unread, loading, unavailable, error, reload, markRead, markAllRead } = state;
+  const [open, setOpen] = useState(false);
+  const [filter, setFilter] = useState<NotificationFilter>('all');
+  const wrapRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!open) return;
+    const onDown = (e: MouseEvent) => {
+      if (wrapRef.current && !wrapRef.current.contains(e.target as Node)) setOpen(false);
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setOpen(false);
+    };
+    document.addEventListener('mousedown', onDown);
+    window.addEventListener('keydown', onKey);
+    return () => {
+      document.removeEventListener('mousedown', onDown);
+      window.removeEventListener('keydown', onKey);
+    };
+  }, [open]);
+
+  const shown = filter === 'unread' ? items.filter((n) => !n.is_read) : items;
+  const urgent = items.some((n) => n.type === 'overdue' && !n.is_read && !n.resolved_at);
+  const badge = unread > 99 ? '99+' : String(unread);
+
+  const onItem = (n: TreasuryNotification) => {
+    void markRead(n);
+    if (n.drawdown_id) {
+      setOpen(false);
+      onOpenFinancing(n.drawdown_id);
+    }
+  };
+
+  return (
+    <div ref={wrapRef} className="relative">
+      <button
+        type="button"
+        className={`${btnSecondary} relative`}
+        onClick={() => {
+          setOpen((o) => !o);
+          if (!open) void reload();
+        }}
+        title="الإشعارات"
+        aria-label={`الإشعارات${unread ? ` — ${unread} غير مقروء` : ''}`}
+        aria-haspopup="dialog"
+        aria-expanded={open}
+      >
+        {urgent ? <BellRing className="h-4 w-4 text-red-600" /> : <Bell className="h-4 w-4" />}
+        {unread > 0 && (
+          <span
+            className={`absolute -right-1.5 -top-1.5 flex h-5 min-w-[1.25rem] items-center justify-center rounded-full px-1 text-[10px] font-bold tabular-nums leading-none text-white ring-2 ring-white ${
+              urgent ? 'animate-pulse bg-red-600' : 'bg-indigo-600'
+            }`}
+          >
+            {badge}
+          </span>
+        )}
+      </button>
+
+      {open && (
+        <div
+          dir="rtl"
+          lang="ar"
+          role="dialog"
+          aria-label="الإشعارات"
+          className="fixed inset-x-2 top-16 z-40 flex max-h-[75vh] flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white text-right shadow-2xl sm:absolute sm:inset-x-auto sm:right-0 sm:top-full sm:mt-2 sm:w-[26rem]"
+          style={{ fontFamily: "'Segoe UI', Tahoma, 'Noto Sans Arabic', system-ui, sans-serif" }}
+        >
+          <div className="flex items-center justify-between gap-2 border-b border-slate-200 px-4 py-3">
+            <div className="flex items-center gap-2">
+              <Bell className="h-4 w-4 text-slate-500" />
+              <h3 className="text-sm font-bold text-slate-800">الإشعارات</h3>
+              {unread > 0 && (
+                <span className="rounded-full bg-indigo-100 px-2 py-0.5 text-[11px] font-bold tabular-nums text-indigo-700">{unread} غير مقروء</span>
+              )}
+            </div>
+            <button
+              type="button"
+              onClick={() => void markAllRead()}
+              disabled={unread === 0 || unavailable}
+              className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs font-semibold text-indigo-700 hover:bg-indigo-50 disabled:cursor-not-allowed disabled:text-slate-400 disabled:hover:bg-transparent"
+            >
+              <CheckCheck className="h-4 w-4" /> تحديد الكل كمقروء
+            </button>
+          </div>
+
+          <div className="flex items-center gap-1 border-b border-slate-100 px-4 py-2">
+            {(['all', 'unread'] as const).map((f) => (
+              <button
+                key={f}
+                type="button"
+                onClick={() => setFilter(f)}
+                className={`rounded-full px-3 py-1 text-xs font-semibold transition ${
+                  filter === f ? 'bg-slate-800 text-white' : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+                }`}
+              >
+                {f === 'all' ? 'الكل' : `غير مقروء${unread ? ` (${unread})` : ''}`}
+              </button>
+            ))}
+            {loading && <Loader2 className="mr-auto h-4 w-4 animate-spin text-slate-400" />}
+          </div>
+
+          <div className="flex-1 overflow-y-auto overscroll-contain">
+            {unavailable ? (
+              <div className="p-6 text-center text-sm text-amber-800">
+                نظام الإشعارات غير مفعّل بعد في قاعدة البيانات. شغّل الملف <bdi className="font-mono text-xs">sql/notifications.sql</bdi> في Supabase.
+              </div>
+            ) : error ? (
+              <div className="p-6 text-center text-sm text-red-700">تعذّر تحميل الإشعارات: {error}</div>
+            ) : shown.length === 0 ? (
+              <div className="flex flex-col items-center gap-2 p-8 text-center text-sm text-slate-500">
+                <CheckCircle2 className="h-8 w-8 text-slate-300" />
+                {filter === 'unread' ? 'لا توجد إشعارات غير مقروءة' : 'لا توجد إشعارات بعد'}
+              </div>
+            ) : (
+              <ul className="divide-y divide-slate-100">
+                {shown.map((n) => {
+                  const s = NOTIF_STYLE[n.type];
+                  return (
+                    <li key={n.id}>
+                      <button
+                        type="button"
+                        onClick={() => onItem(n)}
+                        className={`relative flex w-full items-start gap-3 px-4 py-3 text-right transition hover:bg-slate-50 ${n.is_read ? '' : 'bg-indigo-50/40'}`}
+                      >
+                        <span className={`absolute inset-y-0 right-0 w-1 ${n.is_read ? 'bg-transparent' : s.bar}`} aria-hidden />
+                        <span className={`mt-0.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-full ring-1 ${s.chip} ${s.ring}`}>{s.icon}</span>
+                        <span className="min-w-0 flex-1 space-y-1">
+                          <span className="flex items-center justify-between gap-2">
+                            <span className={`truncate text-sm ${n.is_read ? 'font-semibold text-slate-700' : 'font-bold text-slate-900'}`}>{n.title}</span>
+                            <span className="shrink-0 text-[11px] text-slate-400">{fmtArRelative(n.event_at)}</span>
+                          </span>
+                          {n.bank_name && n.type !== 'new_financing' && <span className="block truncate text-xs text-slate-500">{n.bank_name}</span>}
+                          <NotificationDetails n={n} />
+                        </span>
+                        {!n.is_read && <span className={`mt-2 h-2 w-2 shrink-0 rounded-full ${s.bar}`} aria-label="غير مقروء" />}
+                      </button>
+                    </li>
+                  );
+                })}
+              </ul>
+            )}
+          </div>
+
+          <div className="flex items-center justify-between gap-2 border-t border-slate-100 bg-slate-50 px-4 py-2 text-[11px] text-slate-500">
+            <span className="flex items-center gap-3">
+              {(Object.keys(NOTIF_STYLE) as NotificationType[]).map((t) => (
+                <span key={t} className="inline-flex items-center gap-1">
+                  <span className={`h-2 w-2 rounded-full ${NOTIF_STYLE[t].bar}`} />
+                  {NOTIF_STYLE[t].label}
+                </span>
+              ))}
+            </span>
+            <span>آخر {NOTIF_LIMIT} إشعار</span>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+/** Financing details opened from a notification (deep link: #financing/<drawdown id>). */
+function FinancingDetailsModal({
+  drawdownId,
+  drawdowns,
+  facilities,
+  onClose,
+}: {
+  drawdownId: string;
+  drawdowns: Drawdown[];
+  facilities: Facility[];
+  onClose: () => void;
+}) {
+  const d = drawdowns.find((x) => x.id === drawdownId) ?? null;
+  const f = d ? facilities.find((x) => x.id === d.facility_id) ?? null : null;
+  const [history, setHistory] = useState<TreasuryNotification[]>([]);
+
+  useEffect(() => {
+    let cancelled = false;
+    void supabase
+      .from(NOTIF_VIEW)
+      .select('*')
+      .eq('drawdown_id', drawdownId)
+      .order('event_at', { ascending: false })
+      .limit(30)
+      .then(({ data }) => {
+        if (!cancelled) setHistory(((data ?? []) as Row[]).map(mapNotification));
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [drawdownId]);
+
+  const cur = f?.currency ?? 'SAR';
+  const today = todayISO();
+  const remaining = d ? drawdownRemaining(d) : 0;
+  const overdueDays = d && !d.is_repaid && remaining > 0 && d.repayment_date < today ? daysBetween(d.repayment_date, today) : 0;
+  const status = !d ? '' : d.is_repaid ? 'مسدد بالكامل' : overdueDays > 0 ? `متأخر ${arDays(overdueDays)}` : d.repaid_amount > 0 ? 'مسدد جزئياً' : 'قائم';
+  const statusCls = !d
+    ? ''
+    : d.is_repaid
+      ? 'bg-emerald-100 text-emerald-700'
+      : overdueDays > 0
+        ? 'bg-red-100 text-red-700'
+        : d.repaid_amount > 0
+          ? 'bg-sky-100 text-sky-700'
+          : 'bg-slate-100 text-slate-700';
+
+  const cell = (label: string, value: ReactNode, strong = false) => (
+    <div className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-2">
+      <p className="text-[11px] text-slate-500">{label}</p>
+      <p className={`mt-0.5 tabular-nums ${strong ? 'text-base font-bold text-slate-900' : 'text-sm font-semibold text-slate-800'}`}>{value}</p>
+    </div>
+  );
+
+  return (
+    <Modal title="تفاصيل التمويل" icon={<Landmark className="h-5 w-5 text-indigo-600" />} onClose={onClose} wide>
+      <div dir="rtl" lang="ar" className="space-y-4 text-right">
+        {!d ? (
+          <div className="rounded-lg border border-amber-200 bg-amber-50 p-4 text-sm text-amber-800">
+            لم يتم العثور على هذا التمويل في الشركة المحددة (ربما حُذف أو يتبع شركة أخرى).
+          </div>
+        ) : (
+          <>
+            <div className="flex flex-wrap items-center gap-3">
+              {f && <BankBadge name={f.lender_name} logoUrl={f.logo_url} size="md" showName={false} />}
+              <div className="min-w-0">
+                <p className="text-base font-bold text-slate-900">{f?.lender_name ?? 'Bank'}</p>
+                <p className="text-xs text-slate-500">
+                  رقم التمويل: <bdi className="font-semibold text-slate-700">{drawdownBankRef(d) || d.id.slice(0, 8).toUpperCase()}</bdi>
+                </p>
+              </div>
+              <span className={`mr-auto rounded-full px-3 py-1 text-xs font-bold ${statusCls}`}>{status}</span>
+            </div>
+
+            <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
+              {cell('مبلغ التمويل (الأصل)', fmtArMoney(d.principal_amount, cur), true)}
+              {cell('مبلغ السداد المستحق', fmtArMoney(d.repayment_amount, cur))}
+              {cell('المسدد حتى الآن', fmtArMoney(d.is_repaid ? d.repayment_amount : d.repaid_amount, cur))}
+              {cell('المتبقي', <span className={remaining > 0 ? 'text-slate-900' : 'text-emerald-700'}>{fmtArMoney(remaining, cur)}</span>, true)}
+              {cell('تاريخ المنح', fmtArDate(d.grant_date))}
+              {cell('تاريخ الاستحقاق', <span className={overdueDays > 0 ? 'text-red-700' : ''}>{fmtArDate(d.repayment_date)}</span>)}
+            </div>
+
+            {d.notes && parseDrawdownNotes(d.notes).text && (
+              <p className="rounded-lg bg-slate-50 px-3 py-2 text-xs text-slate-600" dir="auto">
+                {parseDrawdownNotes(d.notes).text}
+              </p>
+            )}
+          </>
+        )}
+
+        <div>
+          <h4 className="mb-2 text-sm font-bold text-slate-700">سجل الإشعارات لهذا التمويل</h4>
+          {history.length === 0 ? (
+            <p className="text-xs text-slate-500">لا توجد إشعارات مسجلة.</p>
+          ) : (
+            <ul className="space-y-2">
+              {history.map((n) => {
+                const s = NOTIF_STYLE[n.type];
+                return (
+                  <li key={n.id} className="flex items-start gap-2 rounded-lg border border-slate-100 px-3 py-2">
+                    <span className={`mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-full ${s.chip}`}>{s.icon}</span>
+                    <span className="min-w-0 flex-1 space-y-1">
+                      <span className="flex items-center justify-between gap-2">
+                        <span className="text-xs font-bold text-slate-800">{n.title}</span>
+                        <span className="text-[11px] text-slate-400">{fmtArRelative(n.event_at)}</span>
+                      </span>
+                      <NotificationDetails n={n} />
+                    </span>
+                  </li>
+                );
+              })}
+            </ul>
+          )}
+        </div>
+        <p className="text-[11px] text-slate-400">يمكنك متابعة التمويل وتعديله من تبويب Credit Facilities &amp; Drawdowns.</p>
+      </div>
+    </Modal>
+  );
+}
+
+const FINANCING_HASH = /^#financing\/([\w-]+)$/;
+const readFinancingHash = (): string | null => FINANCING_HASH.exec(window.location.hash)?.[1] ?? null;
+
 function Dashboard({
   session,
   profile,
@@ -1491,6 +2044,8 @@ function Dashboard({
   const [tab, setTab] = useState<'payables' | 'facilities' | 'individual'>('payables');
   const [showAdmin, setShowAdmin] = useState(false);
   const [showCharts, setShowCharts] = useState(false);
+  /** Financing (drawdown) opened from a notification; mirrored in the URL hash. */
+  const [financingId, setFinancingId] = useState<string | null>(() => readFinancingHash());
 
   const [payees, setPayees] = useState<NamedItem[]>([]);
   const [categories, setCategories] = useState<NamedItem[]>([]);
@@ -1704,6 +2259,22 @@ function Dashboard({
   const payeeNameMap = useMemo(() => new Map(payees.map((p) => [p.id, p.name])), [payees]);
   const currentCompany = companies.find((c) => c.id === companyId) ?? null;
 
+  const notifications = useTreasuryNotifications(companyId, userId);
+  const openFinancing = useCallback((drawdownId: string) => {
+    setTab('facilities');
+    setFinancingId(drawdownId);
+    if (window.location.hash !== `#financing/${drawdownId}`) window.history.replaceState(null, '', `#financing/${drawdownId}`);
+  }, []);
+  const closeFinancing = useCallback(() => {
+    setFinancingId(null);
+    if (readFinancingHash()) window.history.replaceState(null, '', window.location.pathname + window.location.search);
+  }, []);
+  useEffect(() => {
+    const onHash = () => setFinancingId(readFinancingHash());
+    window.addEventListener('hashchange', onHash);
+    return () => window.removeEventListener('hashchange', onHash);
+  }, []);
+
   return (
     <div className="flex min-h-screen flex-col bg-slate-50 text-slate-800">
       {/* Header */}
@@ -1761,6 +2332,8 @@ function Dashboard({
             )}
 
             <ThemeSwitcher />
+
+            {companyId && <NotificationsBell state={notifications} onOpenFinancing={openFinancing} />}
 
             <button type="button" className={btnSecondary} onClick={() => void loadData()} title="Refresh">
               <RefreshCw className={`h-4 w-4 ${loading ? 'animate-spin' : ''}`} />
@@ -1889,6 +2462,10 @@ function Dashboard({
           categoryName={new Map(categories.map((c) => [c.id, c.name]))}
           onClose={() => setShowCharts(false)}
         />
+      )}
+
+      {financingId && companyId && (
+        <FinancingDetailsModal drawdownId={financingId} drawdowns={drawdowns} facilities={facilities} onClose={closeFinancing} />
       )}
 
       {showAdmin && isAdmin && (
